@@ -3,14 +3,18 @@ import Foundation
 /// 仅为匹配投影。未经裁剪的原始联系人仍由 App 保管。
 public struct ContactRecord: Equatable {
     public let id: String
+    public let containerID: String
+    public let isReadOnly: Bool
     public let name: String
     public let phones: [String]
     public let emails: [String]
     public let organization: String
 
-    public init(id: String, name: String, phones: [String], emails: [String] = [],
-                organization: String = "") {
+    public init(id: String, containerID: String, isReadOnly: Bool, name: String,
+                phones: [String], emails: [String] = [], organization: String = "") {
         self.id = id
+        self.containerID = containerID
+        self.isReadOnly = isReadOnly
         self.name = name
         self.phones = phones
         self.emails = emails
@@ -29,7 +33,8 @@ public struct ContactCandidate: Equatable {
     public var hasConflicts: Bool { names.count > 1 || organizations.count > 1 }
 
     private func distinct(_ values: [String]) -> [String] {
-        Set(values.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }).sorted()
+        let trimmed = values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return Set(trimmed.filter { !$0.isEmpty }).sorted()
     }
 }
 
@@ -47,7 +52,10 @@ public enum ContactMatching {
         var seen = Set<[String]>()
         var result: [ContactCandidate] = []
         for phone in byPhone.keys.sorted() {
-            guard let matches = byPhone[phone], matches.count > 1,
+            guard let matches = byPhone[phone], let first = matches.first, matches.count > 1,
+                  matches.allSatisfy({ !$0.isReadOnly && $0.containerID == first.containerID }),
+                  !first.containerID.isEmpty,
+                  first.containerID == first.containerID.trimmingCharacters(in: .whitespacesAndNewlines),
                   seen.insert(matches.map(\.id)).inserted else { continue }
             result.append(ContactCandidate(records: matches))
         }

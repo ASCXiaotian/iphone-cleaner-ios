@@ -2,7 +2,7 @@ import CleanerCore
 import XCTest
 
 final class SpaceSnapshotTests: XCTestCase {
-    func testAvailableSpaceCanIncreaseDecreaseOrStayUnchanged() throws {
+    func test_P1_SB_02_observedSpaceCanIncreaseDecreaseOrStayUnchanged() throws {
         let before = try XCTUnwrap(SpaceSnapshot(totalBytes: 100, availableBytes: 60))
         let after = try XCTUnwrap(SpaceSnapshot(totalBytes: 100, availableBytes: 40))
         XCTAssertEqual(before.usedBytes, 40)
@@ -11,7 +11,7 @@ final class SpaceSnapshotTests: XCTestCase {
         XCTAssertEqual(before.availableDelta(since: before), 0)
     }
 
-    func testInvalidOrIncomparableMeasurements() throws {
+    func test_P0_SB_01_rejectsInvalidOrIncomparableMeasurements() throws {
         XCTAssertNil(SpaceSnapshot(totalBytes: 0, availableBytes: 0))
         XCTAssertNil(SpaceSnapshot(totalBytes: -1, availableBytes: 0))
         XCTAssertNil(SpaceSnapshot(totalBytes: 10, availableBytes: -1))
@@ -21,7 +21,7 @@ final class SpaceSnapshotTests: XCTestCase {
         XCTAssertNil(b.availableDelta(since: a))
     }
 
-    func testEndpointsWithoutOverflow() throws {
+    func test_P0_SB_01_endpointsWithoutOverflow() throws {
         let full = try XCTUnwrap(SpaceSnapshot(totalBytes: .max, availableBytes: 0))
         let empty = try XCTUnwrap(SpaceSnapshot(totalBytes: .max, availableBytes: .max))
         XCTAssertEqual(empty.availableDelta(since: full), Int64.max)

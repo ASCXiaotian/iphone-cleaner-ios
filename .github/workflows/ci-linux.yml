@@ -9,12 +9,12 @@ jobs:
   test:
     name: CleanerCore (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    container: swift:6.4.3-noble
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Swift 工具链
-        run: swift --version
-      - name: 运行 CleanerCore 单元测试
-        run: swift test --package-path Packages/CleanerCore
+      - name: 限制导入、运行单测并校验生产源码行覆盖率
+        shell: bash
+        run: bash Scripts/verify-core.sh

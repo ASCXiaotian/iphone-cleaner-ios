@@ -8,28 +8,28 @@ public struct CleanupGuide: Identifiable, Equatable {
     public static let all: [CleanupGuide] = [
         CleanupGuide(
             app: "微信",
-            steps: ["我", "设置", "通用", "存储空间", "缓存"],
-            caution: "只查看缓存项，避开聊天记录和聊天文件。"
+            steps: ["打开微信", "我", "设置", "通用", "存储空间", "只清理缓存"],
+            caution: "清理聊天记录或删除原图会丢失内容。"
         ),
         CleanupGuide(
             app: "QQ",
-            steps: ["头像", "设置", "通用", "存储空间", "清理缓存"],
+            steps: ["打开 QQ", "设置", "通用", "存储空间", "只清理缓存"],
             caution: "先确认缓存范围，保留聊天记录和下载的文件。"
         ),
         CleanupGuide(
             app: "抖音",
-            steps: ["我", "右上角菜单", "设置", "清理占用空间", "缓存"],
-            caution: "请保留本地草稿和需要的离线视频。"
+            steps: ["打开抖音", "我", "菜单", "设置", "按页面提示清理缓存"],
+            caution: "操作可能影响离线视频和草稿，请先备份。"
         ),
         CleanupGuide(
             app: "小红书",
-            steps: ["我", "菜单", "设置", "清理缓存"],
-            caution: "先备份未发布的笔记，找不到对应入口时请停止。"
+            steps: ["打开小红书", "我", "设置", "查看存储空间或清除缓存选项"],
+            caution: "操作可能影响草稿或离线内容，请先备份。"
         ),
         CleanupGuide(
             app: "Safari",
-            steps: ["系统设置", "App（旧版系统跳过）", "Safari 浏览器", "高级", "网站数据"],
-            caution: "移除网站数据可能导致退出登录或丢失网站偏好。"
+            steps: ["打开“设置”", "App（iOS 16、17 跳过）", "Safari 浏览器", "清除历史记录与网站数据"],
+            caution: "清除历史记录与网站数据会退出网站登录。确认清除范围后再操作。"
         )
     ]
 }

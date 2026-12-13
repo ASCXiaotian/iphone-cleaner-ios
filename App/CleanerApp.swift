@@ -19,11 +19,6 @@ struct CleanerApp: App {
                     GuideList()
                 }
                 .tabItem { Label("缓存向导", systemImage: "list.bullet.rectangle") }
-
-                NavigationStack {
-                    ToolsView()
-                }
-                .tabItem { Label("更多工具", systemImage: "square.grid.2x2") }
             }
             .tint(.teal)
         }
@@ -66,33 +61,10 @@ private struct PhotosView: View {
             Section {
                 Label("尚未扫描相册", systemImage: "photo.on.rectangle")
                     .font(.headline)
-                Text("相册访问尚未接入。未来仅分析你授权的项目，删除前需逐组核对并确认。")
+                Text("本版本尚未接入相册，不会读取、选择或删除照片。")
                     .foregroundStyle(.secondary)
-            }
-            Section("规划中") {
-                Label("重复与相似照片", systemImage: "square.on.square")
-                Label("截图与录屏", systemImage: "rectangle.dashed")
-                Label("按大小查看视频", systemImage: "film")
-                Label("实况照片转静态与媒体压缩", systemImage: "livephoto")
             }
         }
         .navigationTitle("相册清理")
-    }
-}
-
-private struct ToolsView: View {
-    var body: some View {
-        List {
-            Section {
-                Label("联系人备份与合并预览", systemImage: "person.2")
-                Label("查看订阅日历与过期日程", systemImage: "calendar")
-                Label("查找所选目录中的大文件和重复文件", systemImage: "folder")
-            } header: {
-                Text("规划中")
-            } footer: {
-                Text("这些工具尚未开放，当前没有读取任何记录或文件。")
-            }
-        }
-        .navigationTitle("更多工具")
     }
 }

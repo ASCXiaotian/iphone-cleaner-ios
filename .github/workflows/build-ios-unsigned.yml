@@ -20,8 +20,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          command -v xcodegen >/dev/null || brew install xcodegen
-          xcodegen generate --spec project.yml
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 2 --output xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate --spec project.yml
           test -f iPhoneCleaner.xcodeproj/project.pbxproj
 
       - name: 编译未签名的真机版本
@@ -42,12 +47,14 @@ jobs:
           set -euo pipefail
           app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/iPhoneCleaner.app"
           test -d "$app"
+          test ! -e "$app/PlugIns"
           test -x "$app/iPhoneCleaner"
           plutil -lint "$app/Info.plist"
           stage="$(mktemp -d "$RUNNER_TEMP/ipa.XXXXXX")"
           mkdir "$stage/Payload"
           ditto "$app" "$stage/Payload/iPhoneCleaner.app"
           test -x "$stage/Payload/iPhoneCleaner.app/iPhoneCleaner"
+          test ! -e "$stage/Payload/iPhoneCleaner.app/PlugIns"
           ipa="$GITHUB_WORKSPACE/iPhoneCleaner-unsigned.ipa"
           ditto -c -k --norsrc --keepParent "$stage/Payload" "$ipa"
           test -s "$ipa"
@@ -55,6 +62,10 @@ jobs:
           unzip -Z1 "$ipa" > "$stage/entries.txt"
           grep -Fxq 'Payload/iPhoneCleaner.app/Info.plist' "$stage/entries.txt"
           grep -Fxq 'Payload/iPhoneCleaner.app/iPhoneCleaner' "$stage/entries.txt"
+          if grep -Eiq '^Payload/iPhoneCleaner\.app/PlugIns(/|$)' "$stage/entries.txt"; then
+            echo "默认构建不得包含 PlugIns" >&2
+            exit 1
+          fi
 
       - name: 上传未签名 IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
