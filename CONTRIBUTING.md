@@ -39,7 +39,7 @@ docker run --rm -v "$PWD:/work:ro" -w /work swift:6.4.3-noble bash Scripts/verif
 ```
 
 - `Scripts/VerifyCore.swift` 用工具链附带的 SwiftSyntax 检查 `Packages/CleanerCore/Sources/CleanerCore` 下所有 Swift 文件，包括未激活条件分支。标准库隐式可用，显式模块仅允许 Foundation。测试目标可以使用 XCTest。检查器会实际解析合法、带属性、限定导入及条件编译等样例。
-- 在独立临时目录运行 `swift test --build-system native --enable-code-coverage`，遇到零用例也失败。Swift 6.4.3 默认构建方式在 WSL 临时工具链上曾漏掉全部 XCTest。该版本仍支持已弃用的 `native` 构建方式，升级镜像时须复核测试发现和产物路径。
+- 在独立临时目录运行 `swift test --build-system native --enable-code-coverage`，只接受紧跟 `All tests` 通过行的正数 XCTest 汇总。Swift 6.4.3 默认构建方式在 WSL 临时工具链上曾漏掉全部 XCTest。该版本仍支持已弃用的 `native` 构建方式，升级镜像时须复核测试发现和产物路径。
 - 用 `llvm-cov export -summary-only` 读取测试二进制及本次 profile。按完整路径逐一匹配生产源码，排除测试和生成代码。可执行行总数必须大于 0，逐文件命中数必须等于总行数（100%）。工具失败、报告空白、漏文件、重复文件或漏一行都失败。日志以 XCTest 的 `All tests` 汇总及整数命中数为准。
 - 每条适用红线至少对应一个直接测试，方法按 `test_P0_PH_08_rejectsEntireGroupWithoutAcknowledgement` 命名，用下划线代替编号中的连字符。覆盖正常路径、边界和失败或中断后的拒绝路径。
 
@@ -48,7 +48,7 @@ docker run --rm -v "$PWD:/work:ro" -w /work swift:6.4.3-noble bash Scripts/verif
 - 默认不勾选。建议和执行分离，禁止后台清理。先查跨组重复及无效 ID，再校验选择。拒绝空选择、未知项目和超过 500 项的单批计划。选中建议保留项后组里仍有剩余即可继续。手动全选某组须额外逐组确认「仍然全部移入」，普通确认不能代替。
 - 用户核对具体对象和后果，按所选项列明收藏、共享图库、近 7 天分类数量和去重总数。权限、资源、分组或选择改变后废弃确认。取消、失败或复核不通过时停止，不静默重试。
 - 静态化与压缩必须先另存、回读核验，再单独确认是否删除原件。解释 iCloud 同步与「最近删除」限制，绝不自动清空。预计节省、实际可用量差值和操作成功数分别记录。
-- 联系人合并前逐候选重读，仅处理同容器的可写记录，导出并核验 `.vcf`，保留来源与冲突字段。跳过只读日历，只处理明确授权的文件目录。禁止越过沙盒、使用私有跳转或记录私人内容。仅允许未来按[架构约束](docs/ARCHITECTURE.md)在 iOS 16–18 的相册适配层安全只读兜底。
+- 联系人合并前逐候选重读，仅处理同容器的可写记录，导出并核验 `.vcf`，保留来源与冲突字段。跳过只读日历，只处理明确授权的文件目录。禁止越过沙盒、使用私有跳转或记录私人内容。未来仅在系统尚不支持 `dataSize`（含 iOS 16–18 和 iOS 26）且可预先确认安全时，按[架构约束](docs/ARCHITECTURE.md)允许相册适配层只读 `fileSize` 兜底。
 
 ## CI 成本闸门
 
