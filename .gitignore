@@ -1,0 +1,42 @@
+# SwiftPM / Swift
+.build/
+.swiftpm/
+Packages/*/Package.resolved
+/*.resolved
+*.swiftmodule
+*.swiftdoc
+*.swiftinterface
+
+# XcodeGen 生成工程，Xcode 本地状态与编译产物
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+DerivedData/
+build/
+*.xcresult/
+*.xcarchive/
+*.dSYM/
+*.dSYM.zip
+*.app/
+*.ipa
+Payload/
+.DS_Store
+
+# 签名、密钥及本机配置
+*.p12
+*.p8
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.certSigningRequest
+*.keychain*
+*.entitlements.local
+*.local.xcconfig
+.env
+.env.*
+!.env.example
