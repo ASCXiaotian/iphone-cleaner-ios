@@ -1,0 +1,41 @@
+name: iPhoneCleaner
+options:
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: zh-Hans
+packages:
+  CleanerCore:
+    path: Packages/CleanerCore
+targets:
+  iPhoneCleaner:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: CleanerCore
+        product: CleanerCore
+    configFiles:
+      Debug: Config/App.xcconfig
+      Release: Config/App.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: iPhoneCleaner
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 空间清理
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+schemes:
+  iPhoneCleaner:
+    build:
+      targets:
+        iPhoneCleaner: all
+    run:
+      config: Debug
+    archive:
+      config: Release

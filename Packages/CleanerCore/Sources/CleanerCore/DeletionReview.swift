@@ -1,0 +1,110 @@
+import Foundation
+
+/// 一个批次的不可变快照。确认后用最新元数据重建，保留本批的时间基准。
+public struct DeletionReview: Equatable {
+    public static let batchLimit = 500
+
+    public enum Rejection: Error {
+        case emptySelection
+        case unknownItem
+        case batchTooLarge
+        case ineligibleItem
+        case sizeOverflow
+        case missingConfirmation
+        case changedSinceConfirmation
+        case invalidFullGroupConfirmation
+    }
+
+    public struct Summary: Equatable {
+        public let selectedCount: Int
+        public let favoriteCount: Int
+        public let sharedLibraryCount: Int
+        public let recentCount: Int
+        public let protectedCount: Int
+        public let knownBytes: UInt64?
+        public let unknownSizeCount: Int
+        public let fullGroups: [MediaGroup]
+    }
+
+    /// 只有用户逐组点按「仍然全部移入」才应生成，绑定当时的整批快照。
+    public struct FullGroupConfirmation {
+        fileprivate let review: DeletionReview
+        fileprivate let groupID: String
+    }
+
+    public let groups: [MediaGroup]
+    public let selectedIDs: Set<String>
+    public let referenceDate: Date
+    public let authorizationRevision: String
+    public let summary: Summary
+
+    public init(groups: [MediaGroup], selectedIDs: [String],
+                referenceDate: Date, authorizationRevision: String) throws {
+        let items = groups.flatMap(\.items)
+        try validateIDs([authorizationRevision])
+        try validateIDs(items.map(\.id))
+        try validateIDs(selectedIDs)
+        guard !selectedIDs.isEmpty else { throw Rejection.emptySelection }
+        guard selectedIDs.count <= Self.batchLimit else { throw Rejection.batchTooLarge }
+
+        let selection = Set(selectedIDs)
+        let selected = items.filter { selection.contains($0.id) }
+        guard selected.count == selection.count else { throw Rejection.unknownItem }
+        let ordered = groups.sorted { $0.recommendedID < $1.recommendedID }
+        let fullGroups = ordered.filter { group in
+            group.items.allSatisfy { selection.contains($0.id) }
+        }
+
+        var favorites = 0, shared = 0, recent = 0, protected = 0
+        var knownBytes: UInt64 = 0
+        var unknown = 0
+        let start = referenceDate.addingTimeInterval(-7 * 24 * 60 * 60)
+        for item in selected {
+            guard item.canDelete, item.source == .personalLibrary || item.source == .sharedLibrary,
+                  let version = item.version, !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { throw Rejection.ineligibleItem }
+
+            let isShared = item.source == .sharedLibrary
+            let isRecent = item.creationDate.map { $0 >= start && $0 <= referenceDate } ?? false
+            if item.isFavorite { favorites += 1 }
+            if isShared { shared += 1 }
+            if isRecent { recent += 1 }
+            if item.isFavorite || isShared || isRecent { protected += 1 }
+
+            if let bytes = item.sizeBytes {
+                let (sum, overflow) = knownBytes.addingReportingOverflow(bytes)
+                guard !overflow else { throw Rejection.sizeOverflow }
+                knownBytes = sum
+            } else {
+                unknown += 1
+            }
+        }
+
+        self.groups = ordered
+        self.selectedIDs = selection
+        self.referenceDate = referenceDate
+        self.authorizationRevision = authorizationRevision
+        self.summary = Summary(
+            selectedCount: selected.count, favoriteCount: favorites,
+            sharedLibraryCount: shared, recentCount: recent, protectedCount: protected,
+            knownBytes: unknown == selected.count ? nil : knownBytes,
+            unknownSizeCount: unknown, fullGroups: fullGroups
+        )
+    }
+
+    public func confirmEntireGroup(_ group: MediaGroup) throws -> FullGroupConfirmation {
+        guard summary.fullGroups.contains(group) else { throw Rejection.invalidFullGroupConfirmation }
+        return FullGroupConfirmation(review: self, groupID: group.recommendedID)
+    }
+
+    public func validate(confirmedReview: DeletionReview?,
+                         fullGroupConfirmations: [FullGroupConfirmation] = []) throws {
+        guard let confirmedReview else { throw Rejection.missingConfirmation }
+        guard self == confirmedReview else { throw Rejection.changedSinceConfirmation }
+        let expected = summary.fullGroups.map(\.recommendedID)
+        guard fullGroupConfirmations.count == expected.count,
+              fullGroupConfirmations.allSatisfy({ $0.review == self }),
+              Set(fullGroupConfirmations.map(\.groupID)) == Set(expected)
+        else { throw Rejection.invalidFullGroupConfirmation }
+    }
+}
