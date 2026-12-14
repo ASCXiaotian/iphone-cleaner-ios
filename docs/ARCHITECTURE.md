@@ -14,11 +14,12 @@
 
 ## 空间测量与本地历史（SB-01/02/04、I-07）
 
-- App 级 `StorageModel` 在三个标签页和所有导航层级共享状态。总览出现、手动刷新和回到前台只更新读数，不结束测量。`MeasurementService` 在独立 actor 上串行执行采样及文件操作，界面在等待时禁用操作，期间收到的刷新请求合并后处理。
+- App 级 `StorageModel` 在三个标签页和所有导航层级共享读数、历史与恢复状态。操作反馈只在发起测量的来源显示。总览出现、手动刷新和回到前台只更新读数，不结束测量。`MeasurementService` 在独立 actor 上串行执行采样及文件操作，校验或保存失败后重新采样，读取本身失败才显示容量不可用。界面在等待时禁用操作，期间收到的刷新请求合并后处理。
 - `DataVolume` 每次新建沙盒主目录 URL 并移除资源缓存，一次读取 `volumeTotalCapacityKey` 和 `volumeAvailableCapacityForImportantUsageKey`。统一使用同一数据卷、同一口径的 `Int64` 字节。总量非正、可用量越界、采样时间无效或读取失败均不展示旧读数。十进制显示截取最多两位小数，标注「约」。与系统设置的结果可能不同。
 - 用户从总览或某一向导开始后，只允许一个待完成项。前快照、来源与 UUID 一起落盘。只有对应入口显式完成时再采样，时间须递增且总量相同。放弃须确认，不新增历史。系统回收进程后恢复前快照，仍需主动完成。手动测量无法核实删除项数和预计释放量，界面明确说明，不记录虚构的零值。
 - `SpaceHistory` 以完成时间倒序存储。每条变化为后测可用量减前测，增减和零都保留。合计只包含各测量区间，忽略区间之间的变化，溢出时保留明细并提示。系统缓存和「最近删除」都会影响数字，不能把变化归因于本次操作。
-- `HistoryFile` 每次启动解析 Application Support 下的 `SpaceMeasurements/history.json`，目录按需创建并排除系统备份。版本 1 存档包含记录及可空的待完成项，解码时复验容量、时间、顺序和唯一性。首次文件缺失为空历史，其他读取或解码异常阻止写入并可重试。写前再次比对磁盘内容，副本原子落盘成功才发布，禁止用空历史覆盖损坏文件。同一 Bundle ID 同签名身份覆盖安装后能否读回，需真机按 I-07 验收。
+- `HistoryFile` 每次启动解析 Application Support 下的 `SpaceMeasurements/history.json`，目录按需创建并排除系统备份。版本 1 存档包含记录及可空的待完成项，解码时复验容量、时间、顺序和唯一性。首次无存档、无备份时为空历史。写前再次比对磁盘内容，副本原子落盘成功才发布。同一 Bundle ID 同签名身份覆盖安装后能否读回，需真机按 I-07 验收。
+- 文件丢失、读取或权限错误、存档版本不支持均不提供损坏重置。仅当完整读出后解码或数据校验失败，才允许用户选择「备份损坏文件并重新开始」。取消、重新载入及回前台均不移动或覆盖原件。二次确认后，actor 消耗一次性凭证，复验文件编号、原始字节和损坏状态，将原件改名为同目录的 `history.corrupt-<UUID>.json`。备份失败立即停止。备份成功后把空的版本 1 存档写入临时文件，再用同目录硬链接原子发布，目标已存在时失败。若初始化失败或中断，保留备份，用户可重试创建空历史或重新载入已有文件。
 - [Apple 磁盘空间用途](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype)仅用于本机展示及本地历史对比。`project.yml` 把 `Config/PrivacyInfo.xcprivacy` 显式加入主应用 Copy Bundle Resources，声明 `NSPrivacyAccessedAPICategoryDiskSpace` 的 `85F4.1`。容量与派生值不离开本机，验包时检查 `.app/PrivacyInfo.xcprivacy`。
 
 ## 后续清理流程
@@ -35,6 +36,8 @@
 - **联系人**。`ContactMatching` 仅去除空格、括号和连字符，保留前导加号，要求完整的 7 至 15 位 ASCII 数字，不推断国家码，不按姓名、尾号或空号码匹配。同号只产生候选，多个号码不传递合并。整组须为同一非空容器的可写记录，跨容器、只读或容器不明时不产生该候选。展示值先去首尾空白再取并集，姓名和单位冲突并列呈现，`records` 保留完整输入原值。共用电话仍须人工判断。
 
 ### 批量删除复核（GEN-01/02/03/06、PH-07/08）
+
+截图、大视频列表与相似照片分组是独立入口。从列表删除时，即使所选项目恰好覆盖某个相似组，也不触发整组确认，这是预期行为。从分组入口手动全选时仍须逐组二次确认。
 
 1. 分组与不分组列表都零预选。截图和大视频通过 `DeletionReview(list:items:…)` 传入对应媒体类型的原始扫描列表，不接受带分组摘要或感知哈希的成员。分组必须走 `init(groups:…)`，不能拆组送进列表。两者共享私有校验入口，绑定列表种类、全部候选属性、分组与选择。拒绝无效或重复 ID、空选择、未知 ID 或超过 500 项。选中项须有有效版本、可删除且来源明确，共享相簿不得进入计划。共享图库会影响所有参与者。手选建议保留项后仍有其他成员时，无须整组确认。分批需逐批确认，下一批重读候选。
 2. `summary` 只统计选中项目。收藏、共享图库、近 7 天分别计数，保护总数按项去重，保护提示不另弹窗。App 建立本批预览时从设备时钟注入固定的 `referenceDate`，按拍摄时间处于闭区间 [基准减 168 小时，基准] 判断近期，时间缺失或在未来不计入。复核沿用本批基准，新预览重新取时。
@@ -77,4 +80,4 @@
 
 默认只构建主 App，零扩展，不额外消耗 App ID。若将来需要[陌生号码短信过滤](https://developer.apple.com/documentation/identitylookup/sms-and-mms-message-filtering)，另建可选 XcodeGen 规格，单独声明实现 `ILMessageFilterExtension` 的扩展 target、独立 Bundle ID、签名及嵌入依赖。只在选择该规格时构建并嵌入，默认规格不引用扩展。该机制针对未知发件人的 SMS/MMS，不能读取历史短信、清理收件箱或处理 iMessage。
 
-Linux 自动跑包测试。macOS 仅通过获授权的手动工作流生成工程，面向 generic iOS device 编译关闭签名的 Release，使用固定校验和的 XcodeGen 2.49.1，检查并打包 `Payload/iPhoneCleaner.app`，验证 ZIP、Info.plist、可执行文件及无 PlugIns。Windows 开发的 App 层 PR 合并前需附同一提交的手动 Release 构建和验包链接。未签名 IPA 可供 AltStore Classic、SideStore 或 Sideloadly 在本机重签。也可在 Xcode 选择个人 Team 从源码自签，详见 [安装步骤](../README.md)。密钥与描述文件留在本机。
+Linux 自动跑包测试。macOS 仅通过获授权的手动工作流生成工程，面向 generic iOS device 编译关闭签名的 Release，使用固定校验和的 XcodeGen 2.49.1，检查并打包 `Payload/iPhoneCleaner.app`，验证 ZIP、Info.plist、可执行文件及无 PlugIns。上传前要求暂存的 `Payload/iPhoneCleaner.app/PrivacyInfo.xcprivacy` 是文件且通过 `plutil -lint`，再在 ZIP 条目中精确匹配该完整路径。Windows 开发的 App 层 PR 合并前需附同一提交的手动 Release 构建和验包链接。未签名 IPA 可供 AltStore Classic、SideStore 或 Sideloadly 在本机重签。也可在 Xcode 选择个人 Team 从源码自签，详见 [安装步骤](../README.md)。密钥与描述文件留在本机。

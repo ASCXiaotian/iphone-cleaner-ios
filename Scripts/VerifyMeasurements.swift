@@ -11,11 +11,12 @@ private struct Meter: SpaceSampling {
 }
 
 private struct ReadOnly: HistoryStorage {
-    let saved: SpaceHistory
-    func load() throws -> SpaceHistory { saved }
+    func load() throws -> SpaceHistory? { throw CocoaError(.fileReadNoPermission) }
     func save(_ history: SpaceHistory, replacing previous: SpaceHistory) throws {
         throw CocoaError(.fileWriteNoPermission)
     }
+    func backup(_ original: DamagedHistory) throws { fatalError("无权读取时不能备份") }
+    func initializeAfterBackup() throws { fatalError("无权读取时不能初始化") }
 }
 
 /// I-07 / GEN-05/07：在独立目录运行实际存档代码，不代替真机覆盖安装。
@@ -43,7 +44,11 @@ struct VerifyMeasurements {
             _ = try await failing.apply(.finish(start), to: restored)
             fatalError("读取失败却完成测量")
         } catch MeasurementService.Failure.unavailable {}
-        let readOnly = MeasurementService(meter: after, storage: ReadOnly(saved: restored))
+        let readOnly = MeasurementService(meter: after, storage: ReadOnly())
+        do {
+            _ = try await readOnly.load()
+            fatalError("读取权限错误被误判")
+        } catch HistoryProblem.permission {}
         do {
             _ = try await readOnly.apply(.finish(start), to: restored)
             fatalError("保存失败却完成测量")
@@ -63,13 +68,30 @@ struct VerifyMeasurements {
         let reopened = try file.load()
         precondition(abandoned == done && reopened == done)
 
+        // 使用真实 perform 返回值，模拟完成前已切换到另一份向导。
+        let invalid = await service.perform(.begin(.wechat), to: done, current: after.sample)
+        precondition(invalid.history == done && invalid.current == before.sample)
+        precondition(invalid.feedback?.isError == true && invalid.feedback?.visible(in: .wechat) == true)
+        precondition(invalid.feedback?.visible(in: .qq) == false && invalid.feedback?.visible(in: .overview) == false)
+        let noSpace = await readOnly.perform(.begin(.overview), to: empty, current: before.sample)
+        precondition(noSpace.current == after.sample && noSpace.history == nil)
+        precondition(noSpace.feedback?.visible(in: .overview) == true && noSpace.feedback?.visible(in: .qq) == false)
+        let noSample = await failing.perform(.begin(.qq), to: empty, current: before.sample)
+        precondition(noSample.current == nil && noSample.feedback?.visible(in: .qq) == true)
+        let other = Meter(sample: SpaceSnapshot(totalBytes: 110, availableBytes: 55,
+                                                capturedAt: Date(timeIntervalSince1970: 3)))
+        let changed = await MeasurementService(meter: other, storage: file)
+            .perform(.finish(start), to: restored, current: before.sample)
+        precondition(changed.current == other.sample && changed.history == restored)
+        precondition(changed.feedback?.isError == true && changed.feedback?.visible(in: .wechat) == true)
+
         let path = root.appendingPathComponent("SpaceMeasurements/history.json")
         let corrupt = Data("{".utf8)
         try corrupt.write(to: path)
         do {
             _ = try file.load()
             fatalError("损坏文件被当作空存档")
-        } catch is DecodingError {}
+        } catch is DamagedHistory {}
         do {
             _ = try await restarted.apply(.begin(.qq), to: done)
             fatalError("不应覆盖损坏文件")
@@ -78,14 +100,143 @@ struct VerifyMeasurements {
         precondition(bytes == corrupt)
         try FileManager.default.removeItem(at: path)
         do {
+            _ = try await restarted.load()
+            fatalError("已知存档丢失不应重置")
+        } catch HistoryProblem.missing {}
+        do {
             try file.save(empty, replacing: done)
             fatalError("丢失存档时不应覆盖")
         } catch SpaceHistory.Failure.invalidArchive {}
         try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
         do {
-            _ = try file.load()
+            _ = try await restarted.load()
             fatalError("读取失败被当作空历史")
-        } catch is CocoaError {}
+        } catch HistoryProblem.unreadable {}
+        try FileManager.default.removeItem(at: path)
+        try await verifyRecovery(root: root, path: path, before: before, after: after)
         print("App Swift 语法解析通过。测量适配器临时目录验证通过，含重启、取消、重复、损坏、丢失及读写失败。")
+    }
+
+    private static func confirmation(_ service: MeasurementService) async throws -> UUID {
+        do {
+            _ = try await service.load()
+            fatalError("应识别为损坏")
+        } catch HistoryProblem.corrupt(let token) { return token }
+    }
+
+    private static func verifyRecovery(root: URL, path: URL, before: Meter, after: Meter) async throws {
+        let folder = path.deletingLastPathComponent()
+        let file = HistoryFile(supportDirectory: root)
+        let service = MeasurementService(meter: before, storage: file)
+        let future = Data(#"{"version":9}"#.utf8)
+        try future.write(to: path)
+        do {
+            _ = try await service.load()
+            fatalError("不能重置未支持的版本")
+        } catch HistoryProblem.unsupportedVersion {}
+        try checkBytes(future, at: path)
+        let corrupt = Data([0x7b, 0x0a, 0xff, 0x00])
+        try corrupt.write(to: path)
+        let canceled = try await confirmation(service)
+        let stale = try await confirmation(service) // 与取消、刷新相同，重新载入使旧确认失效
+        do {
+            _ = try await service.recover(confirmed: canceled)
+            fatalError("取消后确认仍有效")
+        } catch HistoryProblem.changed {}
+        try checkBytes(corrupt, at: path)
+        let unchanged = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        precondition(unchanged == ["history.json"])
+        try corrupt.write(to: path, options: .atomic) // 相同字节但已换文件
+        do {
+            _ = try await service.recover(confirmed: stale)
+            fatalError("相同字节的新文件被备份")
+        } catch HistoryProblem.changed {}
+        let modified = try await confirmation(service)
+        let invalid = Data(#"{"version":1,"records":[]}"#.utf8)
+        try invalid.write(to: path)
+        do {
+            _ = try await service.recover(confirmed: modified)
+            fatalError("另一份损坏文件被备份")
+        } catch HistoryProblem.changed {}
+        let replaced = try await confirmation(service)
+        let valid = try JSONEncoder().encode(SpaceHistory())
+        try valid.write(to: path)
+        do {
+            _ = try await service.recover(confirmed: replaced)
+            fatalError("有效存档被重置")
+        } catch HistoryProblem.changed {}
+        try checkBytes(valid, at: path)
+
+        let fixed = UUID()
+        let backup = folder.appendingPathComponent("history.corrupt-\(fixed.uuidString).json")
+        let collision = HistoryFile(supportDirectory: root, backupID: { fixed })
+        try corrupt.write(to: path)
+        try future.write(to: backup)
+        let blocked = MeasurementService(meter: before, storage: collision)
+        let token = try await confirmation(blocked)
+        do {
+            _ = try await blocked.recover(confirmed: token)
+            fatalError("不能覆盖已有备份")
+        } catch HistoryProblem.backupFailed {}
+        try checkBytes(future, at: backup)
+        try checkBytes(corrupt, at: path)
+        try FileManager.default.removeItem(at: backup)
+
+        let broken = HistoryFile(supportDirectory: root, backupID: { fixed },
+                                 publish: { _, _ in throw CocoaError(.fileWriteOutOfSpace) })
+        let failing = MeasurementService(meter: before, storage: broken)
+        let confirmed = try await confirmation(failing)
+        do {
+            _ = try await failing.recover(confirmed: confirmed)
+            fatalError("初始化失败却报成功")
+        } catch HistoryProblem.needsInitialization {}
+        try checkBytes(corrupt, at: backup)
+        precondition(!FileManager.default.fileExists(atPath: path.path))
+        do {
+            _ = try await service.load()
+            fatalError("重启后丢失初始化失败状态")
+        } catch HistoryProblem.needsInitialization {}
+        try valid.write(to: path)
+        do {
+            _ = try await service.retryInitialization()
+            fatalError("重试覆盖了新存档")
+        } catch HistoryProblem.needsInitialization {}
+        try checkBytes(valid, at: path)
+        try FileManager.default.removeItem(at: path)
+        let retry = try await service.retryInitialization()
+        precondition(retry == SpaceHistory())
+        try checkBytes(corrupt, at: backup)
+
+        try invalid.write(to: path)
+        let final = try await confirmation(service)
+        let reset = try await service.recover(confirmed: final)
+        precondition(reset == SpaceHistory())
+        do {
+            _ = try await service.recover(confirmed: final)
+            fatalError("重复确认被接受")
+        } catch HistoryProblem.changed {}
+        let entries = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let remaining = entries.filter {
+            $0.lastPathComponent != backup.lastPathComponent && $0.lastPathComponent != "history.json"
+        }
+        precondition(remaining.count == 1 && remaining[0].lastPathComponent.hasPrefix("history.corrupt-"))
+        try checkBytes(invalid, at: remaining[0])
+        try checkBytes(corrupt, at: backup)
+        let restarted = MeasurementService(meter: after, storage: file)
+        let empty = try await restarted.load()
+        precondition(empty == SpaceHistory())
+        let begun = try await service.apply(.begin(.wechat), to: empty)
+        guard let start = begun.pending else { fatalError("恢复后未能开始") }
+        let result = await restarted.perform(.finish(start), to: begun, current: before.sample)
+        precondition(result.history?.records.count == 1 && result.feedback?.isError == false)
+        precondition(result.feedback?.visible(in: .wechat) == true && result.feedback?.visible(in: .qq) == false)
+        precondition(result.feedback?.visible(in: .overview) == false)
+        print("损坏恢复验证通过：未确认、陈旧确认、原件与备份字节、备份冲突、初始化失败和重试。")
+        print("测量状态验证通过：采样失败、时间与容量变化、保存失败、跨来源提示隔离和恢复后重新记录。")
+    }
+
+    private static func checkBytes(_ expected: Data, at url: URL) throws {
+        let actual = try Data(contentsOf: url)
+        precondition(expected == actual)
     }
 }

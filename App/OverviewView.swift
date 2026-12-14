@@ -140,10 +140,11 @@ struct MeasurementSection: View {
 
     var body: some View {
         Section {
-            if let problem = storage.problem {
-                Label(problem, systemImage: "exclamationmark.triangle")
-            } else if let notice = storage.notice {
-                Label(notice, systemImage: "checkmark.circle")
+            if let feedback = storage.feedback, feedback.visible(in: source) {
+                Label(feedback.message, systemImage: feedback.isError ? "exclamationmark.triangle" : "checkmark.circle")
+            }
+            if storage.recovered {
+                Label("已保留损坏文件的本机备份，现可重新记录。", systemImage: "checkmark.circle")
             }
             if storage.busy {
                 ProgressView("正在处理…")
@@ -165,7 +166,7 @@ struct MeasurementSection: View {
                     Button("记录清理前空间") { storage.perform(.begin(source)) }
                 }
             } else {
-                Text("历史未载入，暂时不能记录。已有文件不会被覆盖。")
+                HistoryIssueView(issue: storage.historyIssue)
                 Button("重新载入") { storage.refresh() }
             }
         } header: {
@@ -180,6 +181,43 @@ struct MeasurementSection: View {
             Button("继续测量", role: .cancel) {}
         } message: { start in
             Text("将移除「\(start.source.title)」的清理前快照，已有历史保持不变。")
+        }
+    }
+}
+
+private struct HistoryIssueView: View {
+    @EnvironmentObject private var storage: StorageModel
+    @State private var requested: UUID?
+    let issue: HistoryProblem?
+
+    var body: some View {
+        switch issue {
+        case .corrupt(let token):
+            Text("历史文件已损坏，无法显示原有记录或继续测量。可以先重新载入，原文件会保留。")
+            Button("备份损坏文件并重新开始") { requested = token }
+                .alert("备份并重新开始？", isPresented: Binding(
+                    get: { requested != nil }, set: { if !$0 { requested = nil } }
+                ), presenting: requested) { id in
+                    Button("备份并重新开始", role: .destructive) { storage.recover(.corrupt(id)) }
+                    Button("取消", role: .cancel) { storage.refresh() }
+                } message: { _ in
+                    Text("原文件将改名保存在本机。新历史会从空白开始，旧记录和未完成的测量不会导入。备份失败会停止操作。")
+                }
+        case .needsInitialization:
+            Text("本机已保留备份，但空历史尚未建好。请检查可用空间，重试时不会覆盖新出现的文件。")
+            Button("重试创建空历史") { storage.recover(.needsInitialization) }
+        case .backupFailed:
+            Text("未能备份原文件，已停止操作，没有创建空历史。请检查本机空间后重新载入。")
+        case .unsupportedVersion:
+            Text("本版本不支持这份历史文件，请使用兼容版本打开。文件已保留。")
+        case .permission:
+            Text("没有权限读取本机历史，请解锁设备后重试。")
+        case .missing:
+            Text("找不到之前的历史文件，请确认文件仍在本机后重新载入。")
+        case .changed:
+            Text("历史文件已变化，本次确认已失效。请重新载入。")
+        case .unreadable, nil:
+            Text("历史未载入，暂时不能记录。请重试，已有文件不会被覆盖。")
         }
     }
 }

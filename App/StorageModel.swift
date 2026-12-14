@@ -22,8 +22,9 @@ final class StorageModel: ObservableObject {
     @Published private(set) var current: SpaceSnapshot?
     @Published private(set) var history: SpaceHistory?
     @Published private(set) var busy = false
-    @Published private(set) var notice: String?
-    @Published private(set) var problem: String?
+    @Published private(set) var feedback: MeasurementFeedback?
+    @Published private(set) var historyIssue: HistoryProblem?
+    @Published private(set) var recovered = false
 
     private let service = MeasurementService(meter: DataVolume())
     private var refreshRequested = false
@@ -38,49 +39,52 @@ final class StorageModel: ObservableObject {
         Task {
             current = try? await service.read()
             if history == nil {
-                history = try? await service.load()
+                do {
+                    history = try await service.load()
+                    historyIssue = nil
+                } catch {
+                    historyIssue = error as? HistoryProblem ?? .unreadable
+                }
             }
             endOperation()
+        }
+    }
+
+    func recover(_ issue: HistoryProblem) {
+        guard !busy, history == nil, historyIssue == issue else { return }
+        busy = true
+        feedback = nil
+        Task {
+            defer { endOperation() }
+            do {
+                switch issue {
+                case .corrupt(let token):
+                    history = try await service.recover(confirmed: token)
+                case .needsInitialization:
+                    history = try await service.retryInitialization()
+                default:
+                    return
+                }
+                historyIssue = nil
+                recovered = true
+            } catch {
+                historyIssue = error as? HistoryProblem ?? .unreadable
+            }
         }
     }
 
     func perform(_ action: MeasurementAction) {
         guard !busy, let previous = history else { return }
         busy = true
-        notice = nil
-        problem = nil
-        switch action {
-        case .begin, .finish: current = nil
-        case .abandon: break
-        }
+        feedback = nil
+        recovered = false
+        let last = current
+        current = nil
         Task {
-            do {
-                let saved = try await service.apply(action, to: previous)
-                history = saved
-                switch action {
-                case .begin:
-                    current = saved.pending?.before
-                case .finish(let start):
-                    if let record = saved.records.first {
-                        current = record.after
-                        notice = "已保存\(start.source.title)记录。可用空间变化约 \(SpaceFormat.change(record.change))。"
-                    }
-                case .abandon:
-                    notice = "已放弃本次测量，未新增记录。"
-                }
-            } catch MeasurementService.Failure.unavailable {
-                problem = "无法读取本机容量，请重试。"
-            } catch MeasurementService.Failure.saveFailed {
-                problem = "上次操作未保存。请检查设备空间，载入历史后再试。"
-                history = nil
-            } catch SpaceHistory.Failure.invalidTime {
-                problem = "采样时间顺序异常，请检查设备时间后重试。"
-            } catch SpaceHistory.Failure.capacityChanged {
-                problem = "两次总容量不同，无法比较。请重试或放弃本次测量。"
-            } catch {
-                problem = "本次测量状态已改变，未保存。请重新载入。"
-                history = nil
-            }
+            let update = await service.perform(action, to: previous, current: last)
+            current = update.current
+            history = update.history
+            feedback = update.feedback
             endOperation()
         }
     }

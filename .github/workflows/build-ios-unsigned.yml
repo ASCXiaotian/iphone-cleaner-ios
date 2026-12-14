@@ -55,12 +55,15 @@ jobs:
           ditto "$app" "$stage/Payload/iPhoneCleaner.app"
           test -x "$stage/Payload/iPhoneCleaner.app/iPhoneCleaner"
           test ! -e "$stage/Payload/iPhoneCleaner.app/PlugIns"
+          test -f "$stage/Payload/iPhoneCleaner.app/PrivacyInfo.xcprivacy"
+          plutil -lint "$stage/Payload/iPhoneCleaner.app/PrivacyInfo.xcprivacy"
           ipa="$GITHUB_WORKSPACE/iPhoneCleaner-unsigned.ipa"
           ditto -c -k --norsrc --keepParent "$stage/Payload" "$ipa"
           test -s "$ipa"
           unzip -tq "$ipa"
           unzip -Z1 "$ipa" > "$stage/entries.txt"
           grep -Fxq 'Payload/iPhoneCleaner.app/Info.plist' "$stage/entries.txt"
+          grep -Fxq 'Payload/iPhoneCleaner.app/PrivacyInfo.xcprivacy' "$stage/entries.txt"
           grep -Fxq 'Payload/iPhoneCleaner.app/iPhoneCleaner' "$stage/entries.txt"
           if grep -Eiq '^Payload/iPhoneCleaner\.app/PlugIns(/|$)' "$stage/entries.txt"; then
             echo "默认构建不得包含 PlugIns" >&2

@@ -5,52 +5,36 @@ protocol SpaceSampling: Sendable {
     func read() throws -> SpaceSnapshot
 }
 
-protocol HistoryStorage: Sendable {
-    func load() throws -> SpaceHistory
-    func save(_ history: SpaceHistory, replacing previous: SpaceHistory) throws
-}
-
-struct HistoryFile: HistoryStorage {
-    // 每次启动重新解析沙盒路径。测试可传入独立临时目录。
-    var supportDirectory: URL?
-
-    private func directory() throws -> URL {
-        let root = try supportDirectory ?? FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false
-        )
-        return root.appendingPathComponent("SpaceMeasurements", isDirectory: true)
-    }
-
-    func load() throws -> SpaceHistory {
-        let url = try directory().appendingPathComponent("history.json")
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch CocoaError.fileReadNoSuchFile {
-            return SpaceHistory()
-        }
-        return try JSONDecoder().decode(SpaceHistory.self, from: data)
-    }
-
-    func save(_ history: SpaceHistory, replacing previous: SpaceHistory) throws {
-        // 单进程、单写入者。拒绝覆盖损坏或与本次载入内容不一致的存档。
-        guard try load() == previous else { throw SpaceHistory.Failure.invalidArchive }
-        var folder = try directory()
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        #if os(iOS)
-        var flags = URLResourceValues()
-        flags.isExcludedFromBackup = true
-        try folder.setResourceValues(flags)
-        #endif
-        try JSONEncoder().encode(history).write(to: folder.appendingPathComponent("history.json"),
-                                                options: .atomic)
-    }
-}
-
 enum MeasurementAction: Sendable {
     case begin(MeasurementSource)
     case finish(PendingMeasurement)
     case abandon(PendingMeasurement)
+
+    var source: MeasurementSource {
+        switch self {
+        case .begin(let source): return source
+        case .finish(let start), .abandon(let start): return start.source
+        }
+    }
+}
+
+enum HistoryProblem: Error, Equatable {
+    case corrupt(UUID), unsupportedVersion, permission, unreadable, missing
+    case changed, backupFailed, needsInitialization
+}
+
+struct MeasurementFeedback: Sendable {
+    let source: MeasurementSource
+    let message: String
+    let isError: Bool
+
+    func visible(in page: MeasurementSource) -> Bool { page == source }
+}
+
+struct MeasurementUpdate: Sendable {
+    let history: SpaceHistory?
+    let current: SpaceSnapshot?
+    let feedback: MeasurementFeedback?
 }
 
 /// 设备读取和存档串行执行，只有原子写入成功才将新状态交还给界面。
@@ -59,13 +43,58 @@ actor MeasurementService {
 
     private let meter: any SpaceSampling
     private let storage: any HistoryStorage
+    private var recovery: (token: UUID, original: DamagedHistory)?
+    private var canInitialize = false
+    private var expectedFile = false
 
     init(meter: any SpaceSampling, storage: any HistoryStorage = HistoryFile()) {
         self.meter = meter
         self.storage = storage
     }
 
-    func load() throws -> SpaceHistory { try storage.load() }
+    func load() throws -> SpaceHistory {
+        recovery = nil
+        canInitialize = false
+        do {
+            if let history = try storage.load() {
+                expectedFile = true
+                return history
+            }
+            guard !expectedFile else { throw HistoryProblem.missing }
+            return SpaceHistory()
+        } catch let original as DamagedHistory {
+            expectedFile = true
+            let token = UUID()
+            recovery = (token, original)
+            throw HistoryProblem.corrupt(token)
+        } catch let issue as HistoryProblem {
+            canInitialize = issue == .needsInitialization
+            throw issue
+        } catch CocoaError.fileReadNoPermission {
+            throw HistoryProblem.permission
+        } catch {
+            throw HistoryProblem.unreadable
+        }
+    }
+
+    func recover(confirmed token: UUID) throws -> SpaceHistory {
+        guard let found = recovery, token == found.token else { throw HistoryProblem.changed }
+        recovery = nil
+        do { try storage.backup(found.original) }
+        catch let issue as HistoryProblem { throw issue }
+        catch { throw HistoryProblem.backupFailed }
+        canInitialize = true
+        return try retryInitialization()
+    }
+
+    func retryInitialization() throws -> SpaceHistory {
+        guard canInitialize else { throw HistoryProblem.changed }
+        do { try storage.initializeAfterBackup() }
+        catch { throw HistoryProblem.needsInitialization }
+        canInitialize = false
+        expectedFile = true
+        return SpaceHistory()
+    }
 
     func read() throws -> SpaceSnapshot {
         do { return try meter.read() }
@@ -84,6 +113,48 @@ actor MeasurementService {
         }
         do { try storage.save(draft, replacing: history) }
         catch { throw Failure.saveFailed }
+        expectedFile = true
         return draft
+    }
+
+    // 将结果绑定到发起操作的来源。校验或写盘失败时重新采样，不把它当成读取失败。
+    func perform(_ action: MeasurementAction, to previous: SpaceHistory,
+                 current: SpaceSnapshot?) -> MeasurementUpdate {
+        var history: SpaceHistory? = previous
+        var sample = current
+        var message: String?
+        var isError = true
+        do {
+            let saved = try apply(action, to: previous)
+            history = saved
+            isError = false
+            switch action {
+            case .begin:
+                sample = saved.pending?.before
+            case .finish:
+                if let record = saved.records.first {
+                    sample = record.after
+                    message = "已保存\(action.source.title)记录。可用空间变化约 \(SpaceFormat.change(record.change))。"
+                }
+            case .abandon:
+                message = "已放弃本次测量，未新增记录。"
+            }
+        } catch Failure.unavailable {
+            sample = nil
+            message = "无法读取本机容量，请重试。"
+        } catch {
+            sample = try? read()
+            switch error {
+            case SpaceHistory.Failure.invalidTime:
+                message = "采样时间顺序异常，请检查设备时间后重试。"
+            case SpaceHistory.Failure.capacityChanged:
+                message = "两次总容量不同，无法比较。请重试或放弃本次测量。"
+            default:
+                history = nil
+                message = "本次操作未保存。请检查设备空间，重新载入历史后再试。"
+            }
+        }
+        let feedback = message.map { MeasurementFeedback(source: action.source, message: $0, isError: isError) }
+        return MeasurementUpdate(history: history, current: sample, feedback: feedback)
     }
 }

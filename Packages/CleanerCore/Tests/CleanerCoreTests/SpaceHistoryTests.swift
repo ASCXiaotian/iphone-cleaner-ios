@@ -91,6 +91,17 @@ final class SpaceHistoryTests: XCTestCase {
         }
     }
 
+    func test_P0_GEN_05_distinguishesUnsupportedArchiveBeforeReadingItsContents() {
+        let future = Data(#"{"version":2,"newLayout":[]}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(SpaceHistory.self, from: future)) {
+            XCTAssertEqual($0 as? SpaceHistory.Failure, .unsupportedVersion)
+        }
+        let malformed = Data(#"{"version":1,"records":[]}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(SpaceHistory.self, from: malformed)) {
+            XCTAssertTrue($0 is DecodingError)
+        }
+    }
+
     func test_P0_GEN_05_decodingCannotBypassValidationOrLosePendingSilently() throws {
         var history = SpaceHistory()
         try history.begin(.rednote, before: sample(10, 60))

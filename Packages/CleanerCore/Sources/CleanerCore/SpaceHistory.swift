@@ -45,7 +45,7 @@ public struct SpaceRecord: Equatable, Identifiable, Codable, Sendable {
 /// 一份存档只允许一条未完成记录。调用方先在副本上修改，落盘后再发布新状态。
 public struct SpaceHistory: Equatable, Codable, Sendable {
     public enum Failure: Error {
-        case invalidSample, invalidTime, capacityChanged, invalidArchive
+        case invalidSample, invalidTime, capacityChanged, invalidArchive, unsupportedVersion
         case alreadyStarted, staleMeasurement, duplicateID, sumOverflow
     }
 
@@ -98,7 +98,7 @@ public struct SpaceHistory: Equatable, Codable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        guard try fields.decode(Int.self, forKey: .version) == 1 else { throw Failure.invalidArchive }
+        guard try fields.decode(Int.self, forKey: .version) == 1 else { throw Failure.unsupportedVersion }
         records = try fields.decode([SpaceRecord].self, forKey: .records)
         pending = try fields.decode(PendingMeasurement?.self, forKey: .pending)
         var ids = Set<UUID>()
