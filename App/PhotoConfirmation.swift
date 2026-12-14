@@ -13,23 +13,7 @@ struct PhotoConfirmation: View {
         NavigationStack {
             List {
                 totals
-                Section("保护提示 · 去重后共 \(summary.protectedCount) 项") {
-                    Text("已收藏 \(summary.favoriteCount) 项 · 近 7 天 \(summary.recentCount) 项")
-                    if summary.unclassifiedCount == 0 || summary.sharedLibraryCount > 0 {
-                        Text("已确认来自共享图库 \(summary.sharedLibraryCount) 项")
-                    }
-                    if summary.unclassifiedCount > 0 {
-                        Text("共享图库归属未知 \(summary.unclassifiedCount) 项，已按受保护项目统计。系统无法逐项确认，请先核对。")
-                    }
-                    if summary.unclassifiedCount + summary.sharedLibraryCount > 0 {
-                        Text("移入共享图库中的项目会影响所有参与者。")
-                    }
-                    Text("开启 iCloud 照片时，删除会同步到其他设备。")
-                    if summary.estimate.cloudCount > 0 {
-                        Text("其中 \(summary.estimate.cloudCount) 项仅在 iCloud，主要影响 iCloud 空间。")
-                    }
-                    Text(PhotoNotice.wholeAsset)
-                }
+                PhotoProtections(summary: summary)
                 ForEach(summary.fullGroups, id: \.recommendedID) { group in
                     Section("整组 \(group.items.count) 张将全部移走，一张不剩") {
                         ForEach(group.items, id: \.id) { item in
@@ -126,5 +110,29 @@ struct PhotoConfirmation: View {
 
     @ViewBuilder private func detail(_ item: MediaItem, recommended: Bool) -> some View {
         if let row = page.scan.rows[item.id] { PhotoDetail(row: row, recommended: recommended) }
+    }
+}
+
+struct PhotoProtections: View {
+    let summary: DeletionReview.Summary
+
+    var body: some View {
+        Section("保护提示 · 去重后共 \(summary.protectedCount) 项") {
+            Text("已收藏 \(summary.favoriteCount) 项 · 近 7 天 \(summary.recentCount) 项")
+            if summary.unclassifiedCount == 0 || summary.sharedLibraryCount > 0 {
+                Text("已确认来自共享图库 \(summary.sharedLibraryCount) 项")
+            }
+            if summary.unclassifiedCount > 0 {
+                Text("共享图库归属未知 \(summary.unclassifiedCount) 项，已按受保护项目统计。系统无法逐项确认，请先核对。")
+            }
+            if summary.unclassifiedCount + summary.sharedLibraryCount > 0 {
+                Text("移入共享图库中的项目会影响所有参与者。")
+            }
+            Text("开启 iCloud 照片时，删除会同步到其他设备。")
+            if summary.estimate.cloudCount > 0 {
+                Text("其中 \(summary.estimate.cloudCount) 项仅在 iCloud，主要影响 iCloud 空间。")
+            }
+            Text(PhotoNotice.wholeAsset)
+        }
     }
 }

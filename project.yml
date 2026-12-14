@@ -30,7 +30,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Config/Info.plist
         SWIFT_OBJC_BRIDGING_HEADER: App/PhotoBridge.h
-        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 用于查找截图、视频、录屏及相似、模糊或过暗的照片，并把你确认过的项目移入「最近删除」。不会上传照片。
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 用于查找截图、录屏、大视频、相似照片，以及可能模糊或过暗的照片，并把你确认过的项目移入「最近删除」。压缩或导出静态图时，会把新文件写回你的相册。不会上传照片。
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 用于把你确认过的压缩视频或静态图保存到相册。不会上传照片。
         INFOPLIST_KEY_CFBundleDisplayName: 空间清理
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

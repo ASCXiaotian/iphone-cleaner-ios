@@ -110,12 +110,12 @@ final class StorageModel: ObservableObject {
 
     // 从前测和日志落盘到系统回调结算独占同一写入口。手动测量的前快照原样保留。
     func preparePhoto(id: UUID, source: MeasurementSource, estimate: PhotoEstimate,
-                      targets: [String]) async throws {
+                      targets: [String], before: SpaceSnapshot? = nil) async throws {
         guard !busy, let previous = history else { throw HistoryProblem.unreadable }
         busy = true
         do {
             history = try await service.preparePhoto(id, source: source, estimate: estimate,
-                                                     targets: targets, in: previous)
+                                                     targets: targets, in: previous, before: before)
         } catch {
             refreshRequested = true
             history = nil

@@ -24,6 +24,8 @@ final class PhotoModel: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var moved = false
     @Published private(set) var executing = false
+    @Published private(set) var conversion: ConversionSession?
+    @Published private(set) var interrupted: String?
     @Published var preview: PhotoPreview? {
         didSet {
             if oldValue != nil, preview == nil, !executing, message == nil {
@@ -47,11 +49,13 @@ final class PhotoModel: ObservableObject {
     init(reader: any PhotoReading = PhotoScanner(), writer: any PhotoWriting = PhotoWriter()) {
         self.reader = reader
         self.writer = writer
+        interrupted = ConversionFiles.shared.recover()
     }
 
     deinit { observer?.stop() }
 
     func scene(_ phase: ScenePhase) {
+        conversion?.scene(phase)
         active = phase == .active
         if active {
             refreshAccess()
@@ -64,6 +68,7 @@ final class PhotoModel: ObservableObject {
     private func refreshAccess() {
         let new = PhotoAccess.current
         if access != new {
+            conversion?.revokeAccess()
             retryIDs = []
             access = new
             invalidate()
@@ -144,12 +149,12 @@ final class PhotoModel: ObservableObject {
     }
 
     private func refreshIfNeeded() {
-        guard active, !executing, !requesting, access.readable, let mode = refreshMode else { return }
+        guard active, conversion == nil, !executing, !requesting, access.readable, let mode = refreshMode else { return }
         start(mode, keepNotice: true)
     }
 
     func start(_ mode: PhotoMode, keepNotice: Bool = false) {
-        guard active, !requesting, !executing else { return }
+        guard active, conversion == nil, !requesting, !executing else { return }
         refreshAccess()
         guard access.readable, let stamp = observer?.current else { return }
         invalidate()
@@ -190,6 +195,39 @@ final class PhotoModel: ObservableObject {
 
     func stop() { work?.cancel() }
 
+    func acknowledgeInterruption() {
+        guard conversion == nil, interrupted != nil else { return }
+        do {
+            try ConversionFiles.shared.acknowledge()
+            interrupted = nil
+        } catch { interrupted = "无法清除转换日志，请解锁设备并核对系统「照片」后重试。" }
+    }
+
+    func openConversion(_ row: PhotoRow, storage: StorageModel) {
+        guard active, conversion == nil, preview == nil, !executing, !requesting, !storage.busy else { return }
+        guard storage.history != nil, storage.history?.photoLog?.requiresAttention != true, interrupted == nil else {
+            message = "请先到总览检查历史与未完成日志。"
+            return
+        }
+        guard let scan, let observer, scan.revision == observer.current,
+              access == PhotoAccess.current, access.readable,
+              (scan.mode.isVideo || scan.mode == .livePhotos), scan.rows[row.id] == row else {
+            message = "图库或权限已变化，请重新扫描。"
+            return
+        }
+        moved = false
+        message = nil
+        conversion = ConversionSession(selected: row, scan: scan, observer: observer, storage: storage, writer: writer)
+    }
+
+    func closeConversion() {
+        guard let conversion, conversion.stage == .finished else { return }
+        message = conversion.message
+        self.conversion = nil
+        refreshAccess()
+        refreshIfNeeded()
+    }
+
     func cancelCheck() {
         guard executing, !submitted else { return }
         preview = nil
@@ -212,7 +250,7 @@ final class PhotoModel: ObservableObject {
     }
 
     func openReview() {
-        guard !executing else { return }
+        guard !executing, conversion == nil else { return }
         guard let scan, scan.revision == observer?.current, access == PhotoAccess.current else {
             invalidate()
             message = "图库或权限已变化，请重新勾选并确认。"
@@ -248,7 +286,8 @@ final class PhotoModel: ObservableObject {
                 Data(SHA256.hash(data: Data((page.id.uuidString + $0).utf8))).base64EncodedString()
             }
             do {
-                try await storage.preparePhoto(id: page.id, source: page.scan.mode.source,
+                let source: MeasurementSource = mode.filter == nil ? mode.source : .qualityPhotos
+                try await storage.preparePhoto(id: page.id, source: source,
                                                estimate: page.review.summary.estimate, targets: targets)
             } catch {
                 finish("前测或计划日志保存失败，未提交。请到总览检查历史与未完成日志。")

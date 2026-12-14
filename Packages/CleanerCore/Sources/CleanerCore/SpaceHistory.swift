@@ -4,10 +4,12 @@ import Foundation
 public enum MeasurementSource: String, Codable, Sendable {
     case overview, wechat, qq, douyin, rednote, safari
     case screenshots, largeVideos, similarPhotos, screenRecordings, blurryPhotos, darkPhotos
+    case livePhotos, videoCompression, qualityPhotos
 
     var isPhoto: Bool {
         switch self {
         case .screenshots, .largeVideos, .similarPhotos, .screenRecordings, .blurryPhotos, .darkPhotos: return true
+        case .livePhotos, .videoCompression, .qualityPhotos: return true
         case .overview, .wechat, .qq, .douyin, .rednote, .safari: return false
         }
     }
@@ -26,6 +28,9 @@ public enum MeasurementSource: String, Codable, Sendable {
         case .screenRecordings: return "录屏"
         case .blurryPhotos: return "模糊照片"
         case .darkPhotos: return "过暗照片"
+        case .livePhotos: return "Live Photo"
+        case .videoCompression: return "视频压缩"
+        case .qualityPhotos: return "模糊与过暗"
         }
     }
 }
@@ -44,7 +49,7 @@ public struct SpaceRecord: Equatable, Identifiable, Codable, Sendable {
     public var change: Int64 { after.availableBytes - start.before.availableBytes }
 
     fileprivate init(start: PendingMeasurement, after: SpaceSnapshot, photo: PhotoEstimate? = nil) throws {
-        guard start.source.isPhoto == (photo != nil), photo?.validBatch != false
+        guard start.source.isPhoto == (photo != nil), photo?.validBatch(for: start.source) != false
         else { throw SpaceHistory.Failure.invalidArchive }
         self.photo = photo
         guard after.capturedAt > start.before.capturedAt else { throw SpaceHistory.Failure.invalidTime }
@@ -78,7 +83,7 @@ public struct PhotoLog: Equatable, Codable, Sendable {
 
     fileprivate func validate() throws {
         try validateIDs(targets)
-        guard start.source.isPhoto, estimate.validBatch, targets.count == estimate.count
+        guard start.source.isPhoto, estimate.validBatch(for: start.source), targets.count == estimate.count
         else { throw SpaceHistory.Failure.invalidArchive }
     }
 }

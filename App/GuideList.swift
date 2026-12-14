@@ -45,7 +45,7 @@ struct GuideDetail: View {
         case .douyin: return URL(string: "snssdk1128://")
         case .rednote: return URL(string: "xhsdiscover://")
         case .safari, .overview, .screenshots, .largeVideos, .similarPhotos,
-             .screenRecordings, .blurryPhotos, .darkPhotos: return nil
+             .screenRecordings, .blurryPhotos, .darkPhotos, .qualityPhotos, .livePhotos, .videoCompression: return nil
         }
     }
 

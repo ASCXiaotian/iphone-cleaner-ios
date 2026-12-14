@@ -2,8 +2,8 @@ import CleanerCore
 import Photos
 import Vision
 
-enum PhotoMode: String, CaseIterable, Identifiable {
-    case screenshots, videos, recordings, blurry, dark, similar
+enum PhotoMode: String, Identifiable {
+    case screenshots, recordings, videos, similar, blurry, dark, livePhotos
     var id: Self { self }
     var source: MeasurementSource {
         switch self {
@@ -13,6 +13,7 @@ enum PhotoMode: String, CaseIterable, Identifiable {
         case .blurry: return .blurryPhotos
         case .dark: return .darkPhotos
         case .similar: return .similarPhotos
+        case .livePhotos: return .livePhotos
         }
     }
     var list: DeletionReview.ListKind? {
@@ -23,6 +24,7 @@ enum PhotoMode: String, CaseIterable, Identifiable {
         case .blurry: return .blurryPhotos
         case .dark: return .darkPhotos
         case .similar: return nil
+        case .livePhotos: return .livePhotos
         }
     }
     var isVideo: Bool { list?.mediaKind == .video }
@@ -34,6 +36,18 @@ enum PhotoMode: String, CaseIterable, Identifiable {
         }
     }
     var title: String { source.title }
+
+    // 初次列举、重读和提交前快照使用同一套系统类型检查。
+    fileprivate func matches(_ asset: PHAsset) -> Bool {
+        guard asset.mediaType == (isVideo ? .video : .image) else { return false }
+        switch self {
+        case .recordings: return asset.mediaSubtypes.contains(.videoScreenRecording)
+        case .screenshots:
+            return asset.mediaSubtypes.contains(.photoScreenshot) && !asset.mediaSubtypes.contains(.photoLive)
+        case .livePhotos: return asset.mediaSubtypes.contains(.photoLive)
+        default: return true
+        }
+    }
 }
 
 enum PhotoFailure: Error { case changed, unavailable, duplicate }
@@ -60,6 +74,10 @@ struct PhotoScan {
     var excluded = 0
     var partial = false
     var orderedRows: [PhotoRow] = []
+    // 命中和未评分各自按拍摄时间排序。未评分项也可手选，保留在同一份复核列表的末尾。
+    var unscoredCount = 0
+    var matches: ArraySlice<PhotoRow> { orderedRows.dropLast(unscoredCount) }
+    var unscored: ArraySlice<PhotoRow> { orderedRows.suffix(unscoredCount) }
     var bySize: [PhotoRow] = []
     var estimate: PhotoEstimate?
 
@@ -132,14 +150,8 @@ struct PhotoScanner: PhotoReading {
             try Task.checkCancellation()
             try autoreleasepool {
                 let asset = result.object(at: index)
-                if mode == .recordings {
-                    guard asset.mediaType == .video, asset.mediaSubtypes.contains(.videoScreenRecording) else { return }
-                }
-                if mode == .screenshots {
-                    guard asset.mediaType == .image, asset.mediaSubtypes.contains(.photoScreenshot),
-                          !asset.mediaSubtypes.contains(.photoLive) else { return }
-                }
-                guard asset.creationDate?.timeIntervalSinceReferenceDate.isFinite != false else { return }
+                guard mode.matches(asset), asset.creationDate?.timeIntervalSinceReferenceDate.isFinite != false
+                else { return }
                 let id = asset.localIdentifier
                 guard visible.contains(id) else { throw PhotoFailure.changed }
                 guard indexes.updateValue(index, forKey: id) == nil else { throw PhotoFailure.duplicate }
@@ -150,7 +162,7 @@ struct PhotoScanner: PhotoReading {
                        indexes: indexes)
     }
 
-    private static func role(_ resource: PHAssetResource) -> PhotoFacts.Resource {
+    static func role(_ resource: PHAssetResource) -> PhotoFacts.Resource {
         switch resource.type {
         case .photo: return .photo
         case .video: return .video
@@ -162,30 +174,49 @@ struct PhotoScanner: PhotoReading {
         }
     }
 
-    private func row(_ asset: PHAsset, mode: PhotoMode,
-                     knownLocation: MediaItem.Location? = nil, knownQuality: PhotoQuality? = nil) async -> PhotoRow? {
-        guard asset.sourceType == .typeUserLibrary, !asset.isHidden, asset.canPerform(.delete),
-              asset.mediaType == (mode.isVideo ? .video : .image),
-              mode != .recordings || asset.mediaSubtypes.contains(.videoScreenRecording),
-              asset.duration.isFinite, asset.duration >= 0 else { return nil }
-        let resources = PHAssetResource.assetResources(for: asset)
-        let indexes = PhotoFacts.originals(resources.map(Self.role), video: mode.isVideo,
-                                            live: asset.mediaSubtypes.contains(.photoLive))
-        let sizes = resources.map { PhotoFacts.bytes(CleanerResourceSize($0)) }
-        let bytes = indexes.flatMap { values in PhotoFacts.total(values.map { sizes[$0] }) }
-        let location: MediaItem.Location
-        let quality: PhotoQuality?
-        if let knownLocation {
-            location = knownLocation
-            quality = knownQuality
-        } else {
-            quality = mode.filter == nil ? nil : await OfflineMedia.quality(asset)
-            if let filter = mode.filter, quality.flatMap(filter.score) == nil {
-                location = .unknown
-            } else {
-                location = await OfflineMedia.location(asset, singleOriginal: indexes?.count == 1)
-            }
+    private struct Source {
+        let asset: PHAsset
+        let mode: PhotoMode?
+        let resources: [PHAssetResource]
+        let indexes: [Int]?
+
+        // nil 只供全尺寸静态副本复验，不冒充截图、分段候选或 Live Photo。
+        init?(_ asset: PHAsset, mode: PhotoMode?) {
+            let matches = mode?.matches(asset) ?? (asset.mediaType == .image && !asset.mediaSubtypes.contains(.photoLive))
+            guard matches, asset.sourceType == .typeUserLibrary,
+                  !asset.isHidden, asset.canPerform(.delete),
+                  asset.creationDate?.timeIntervalSinceReferenceDate.isFinite != false,
+                  asset.modificationDate?.timeIntervalSinceReferenceDate.isFinite != false,
+                  asset.duration.isFinite, asset.duration >= 0 else { return nil }
+            self.asset = asset
+            self.mode = mode
+            resources = PHAssetResource.assetResources(for: asset)
+            indexes = PhotoFacts.originals(resources.map(PhotoScanner.role), video: asset.mediaType == .video,
+                                           live: asset.mediaSubtypes.contains(.photoLive))
         }
+    }
+
+    private func row(_ asset: PHAsset, mode: PhotoMode) async -> PhotoRow? {
+        guard let source = Source(asset, mode: mode) else { return nil }
+        // 取不到缩略图不能推断原件仅在云端。未评分项也要独立核实位置，供删除复核。
+        let location = await OfflineMedia.location(asset, singleOriginal: source.indexes?.count == 1)
+        guard !Task.isCancelled else { return nil }
+        let quality = mode.filter == nil || location == .cloud ? nil : await OfflineMedia.quality(asset)
+        return snapshot(source, location: location, quality: quality)
+    }
+
+    func snapshot(_ asset: PHAsset, mode: PhotoMode?, location: MediaItem.Location,
+                  quality: PhotoQuality? = nil) -> PhotoRow? {
+        guard let source = Source(asset, mode: mode) else { return nil }
+        return snapshot(source, location: location, quality: quality)
+    }
+
+    private func snapshot(_ source: Source, location: MediaItem.Location, quality: PhotoQuality?) -> PhotoRow? {
+        let asset = source.asset
+        let mode = source.mode
+        let resources = source.resources
+        let sizes = resources.map { PhotoFacts.bytes(CleanerResourceSize($0)) }
+        let bytes = source.indexes.flatMap { values in PhotoFacts.total(values.map { sizes[$0] }) }
         // 公开元数据组成可重读版本。保留每个资源的角色及缺失位，不能只比总字节。
         let parts = resources.indices.map { i -> String in
             let r = resources[i]
@@ -200,7 +231,7 @@ struct PhotoScanner: PhotoReading {
         let (pixels, overflow) = UInt64(clamping: asset.pixelWidth)
             .multipliedReportingOverflow(by: UInt64(clamping: asset.pixelHeight))
         guard !overflow else { return nil }
-        let item = MediaItem(id: asset.localIdentifier, kind: mode.isVideo ? .video : .photo,
+        let item = MediaItem(id: asset.localIdentifier, kind: asset.mediaType == .video ? .video : .photo,
                              isFavorite: asset.isFavorite, isEdited: asset.hasAdjustments,
                              editDate: edit, creationDate: asset.creationDate,
                              pixelCount: pixels,
@@ -257,16 +288,22 @@ struct PhotoScanner: PhotoReading {
         }
         if let filter = mode.filter {
             let measured = scan.rows.compactMapValues(\.quality)
-            scan.skipped = scan.rows.count - measured.count
-            let candidates = try filter.candidates(scan.rows.values.map(\.item), measured: measured)
-            scan.orderedRows = candidates.compactMap { scan.rows[$0.id] }
+            // 阈值仍由 Core 判定。展示沿用目录的新旧顺序，不按分数排序。
+            let hits = Set(try filter.candidates(scan.rows.values.map(\.item), measured: measured).map(\.id))
+            scan.orderedRows = ids.compactMap { hits.contains($0) ? scan.rows[$0] : nil }
+            for id in ids {
+                if let row = scan.rows[id], row.quality == nil {
+                    scan.orderedRows.append(row)
+                    scan.unscoredCount += 1
+                }
+            }
         } else {
             scan.orderedRows = ids.compactMap { scan.rows[$0] }
-            if mode != .similar {
+            if mode.isVideo || mode == .screenshots {
                 scan.bySize = scan.orderedRows.sorted { PhotoFacts.larger($0.item, $1.item) }
             }
         }
-        scan.estimate = try? PhotoEstimate(scan.orderedRows.map(\.item))
+        scan.estimate = try? PhotoEstimate(scan.matches.map(\.item))
         return scan
     }
 
@@ -293,8 +330,8 @@ struct PhotoScanner: PhotoReading {
             try Task.checkCancellation()
             let asset = try latest.asset(id)
             let prior = scan.rows[id]
-            let fresh = await row(asset, mode: scan.mode, knownLocation: prior?.item.location ?? .unknown,
-                                  knownQuality: prior?.quality)
+            let fresh = snapshot(asset, mode: scan.mode, location: prior?.item.location ?? .unknown,
+                                 quality: prior?.quality)
             guard fresh == prior else { throw PhotoFailure.changed }
             refreshed.rows[id] = fresh
             if ids.contains(id), fresh != nil { targets.append(asset) }

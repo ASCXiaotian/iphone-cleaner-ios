@@ -6,12 +6,12 @@ public struct DeletionReview: Equatable {
     public static let initialSelection: [String] = []
 
     public enum ListKind: Equatable {
-        case screenshots, largeVideos, screenRecordings, blurryPhotos, darkPhotos
+        case screenshots, largeVideos, screenRecordings, blurryPhotos, darkPhotos, livePhotos
 
         public var mediaKind: MediaItem.Kind {
             switch self {
             case .largeVideos, .screenRecordings: return .video
-            case .screenshots, .blurryPhotos, .darkPhotos: return .photo
+            case .screenshots, .blurryPhotos, .darkPhotos, .livePhotos: return .photo
             }
         }
     }

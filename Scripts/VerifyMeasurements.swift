@@ -116,7 +116,67 @@ struct VerifyMeasurements {
         try await verifyRecovery(root: root, path: path, before: before, after: after)
         try await verifyPhotos(root: root.appendingPathComponent("photos"), before: before, after: after)
         await verifyOnce()
+        try verifyConversions(root: root.appendingPathComponent("conversions"))
         print("App Swift 语法解析通过。测量适配器临时目录验证通过，含重启、取消、重复、损坏、丢失及读写失败。")
+    }
+
+    @MainActor
+    private static func verifyConversions(root: URL) throws {
+        let manager = FileManager.default
+        let files = ConversionFiles(support: root, temporary: root)
+        precondition(files.recover() == nil)
+        var log = ConversionLog(id: UUID(), original: "asset-A", live: false)
+        let path = try files.begin(log)
+        try Data([1]).write(to: path)
+        let other = path.deletingLastPathComponent().appendingPathComponent("other.mov")
+        try Data([2]).write(to: other)
+        let still = ConversionLog(id: UUID(), original: "asset-B", live: true)
+        do {
+            _ = try files.begin(still)
+            fatalError("VC-01 不能覆盖活跃任务")
+        } catch SpaceHistory.Failure.alreadyStarted {}
+        precondition(files.recover() == nil && manager.fileExists(atPath: path.path))
+        precondition(files.finish(still).0 == .complete && manager.fileExists(atPath: path.path))
+        // 模拟进程消失，再用新实例启动。不访问相册，不恢复执行。
+        let restarted = ConversionFiles(support: root, temporary: root)
+        precondition(restarted.recover() == log.notice + "不会自动重试。")
+        precondition(!manager.fileExists(atPath: path.path) && manager.fileExists(atPath: other.path))
+        do {
+            _ = try restarted.begin(still)
+            fatalError("不应覆盖未核对的恢复日志")
+        } catch SpaceHistory.Failure.alreadyStarted {}
+        try restarted.acknowledge()
+        for (stage, needle): (ConversionLog.Stage, String) in [
+            (.writing, "写入回执未知"), (.saved, "副本已在相册，原件还在"),
+            (.removing, "移入原件的回执未知"), (.moved, "原件已移入")
+        ] {
+            let instance = ConversionFiles(support: root, temporary: root)
+            precondition(instance.recover() == nil)
+            log.stage = .exporting
+            _ = try instance.begin(log)
+            log.stage = stage
+            log.copy = stage == .writing ? nil : "new-placeholder"
+            try instance.save(log)
+            let next = ConversionFiles(support: root, temporary: root)
+            precondition(next.recover()?.contains(needle) == true)
+            try next.acknowledge()
+        }
+        let jpg = try restarted.begin(still)
+        precondition(jpg.pathExtension == "jpg")
+        try Data([3]).write(to: jpg)
+        try manager.removeItem(at: jpg)
+        precondition(restarted.finish(still).0 == .complete)
+        _ = try restarted.begin(still)
+        try manager.createSymbolicLink(at: jpg, withDestinationURL: other)
+        guard case .failed = restarted.finish(still).0 else { fatalError("VC-03 清扫不得跟随链接") }
+        precondition(manager.fileExists(atPath: other.path))
+        let unusable = ConversionFiles(support: other, temporary: root)
+        _ = unusable.recover()
+        do {
+            _ = try unusable.begin(still)
+            fatalError("日志不可写却允许导出")
+        } catch {}
+        print("GEN-05 / VC-01 / VC-03 转换日志重启、无回执、清扫隔离、移动后缺文件与落盘失败验证通过。")
     }
 
     private static func verifyOnce() async {

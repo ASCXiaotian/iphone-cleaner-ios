@@ -3,24 +3,38 @@ import Photos
 import SwiftUI
 
 private extension PhotoMode {
+    var pageTitle: String {
+        switch self {
+        case .blurry, .dark: return "模糊与过暗照片"
+        case .livePhotos: return "Live Photo 瘦身"
+        default: return title
+        }
+    }
     var icon: String {
         switch self {
         case .screenshots: return "iphone"
         case .videos: return "video"
         case .recordings: return "record.circle"
-        case .blurry: return "camera.filters"
-        case .dark: return "moon"
+        case .blurry, .dark: return "camera.filters"
         case .similar: return "square.on.square"
+        case .livePhotos: return "livephoto"
         }
     }
     var empty: String {
         switch self {
         case .screenshots: return "没有发现截图。"
         case .videos: return "没有发现视频。"
-        case .recordings: return "没有发现系统标记的录屏。"
-        case .blurry: return "没有发现疑似模糊的照片。"
-        case .dark: return "没有发现疑似过暗的照片。"
+        case .recordings: return "没有发现录屏。"
+        case .blurry, .dark: return "没有发现模糊或过暗的照片。"
         case .similar: return "没有发现相似照片。"
+        case .livePhotos: return "没有发现 Live Photo。"
+        }
+    }
+    var conversionTitle: String? {
+        switch self {
+        case .videos, .recordings: return "压缩"
+        case .livePhotos: return "导出静态图"
+        default: return nil
         }
     }
 }
@@ -67,6 +81,9 @@ struct PhotoSummarySection: View {
                 if photos.access == .limited { LimitedNotice() }
                 if let scan = photos.scan, let estimate = scan.estimate {
                     Text("最近扫描 · \(scan.mode.title)可删候选 \(estimate.count) 项")
+                    if scan.unscoredCount > 0 {
+                        Text("另有 \(scan.unscoredCount) 项未评分，未计入估算。")
+                    }
                     if scan.partial { Text("仅含已完成批次") }
                     EstimateLabel(estimate: estimate)
                 } else {
@@ -82,14 +99,22 @@ private struct PhotoLinks: View {
     @EnvironmentObject private var photos: PhotoModel
     let modes: [PhotoMode]
 
+    private func destination(_ entry: PhotoMode) -> PhotoMode {
+        if entry.filter != nil, let active = photos.running ?? photos.scan?.mode, active.filter != nil {
+            return active
+        }
+        return entry
+    }
+
     var body: some View {
         ForEach(modes) { mode in
+            let target = destination(mode)
             NavigationLink {
-                PhotoPage(mode: mode)
+                PhotoPage(mode: target)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(mode.title, systemImage: mode.icon).font(.headline)
-                    Text(photos.running == mode ? "正在扫描…" : photos.access.label)
+                    Label(mode.pageTitle, systemImage: mode.icon).font(.headline)
+                    Text(photos.running == target ? "正在扫描…" : photos.access.label)
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -98,11 +123,15 @@ private struct PhotoLinks: View {
 }
 
 struct PhotosView: View {
+    @EnvironmentObject private var photos: PhotoModel
+
     var body: some View {
         List {
-            PhotoPermission()
-            Section("选择扫描范围") { PhotoLinks(modes: PhotoMode.allCases) }
-            Text("只在本机分析，不主动下载 iCloud 原件。推荐保留项仅供参考，所有项目由你手动勾选。")
+            if photos.access == .limited { LimitedNotice() }
+            Section("选择扫描范围") {
+                PhotoLinks(modes: [.screenshots, .recordings, .videos, .similar, .blurry, .livePhotos])
+            }
+            Text("只在本机分析，不下载 iCloud 原件。推荐保留项仅供参考，列表默认不勾选。")
                 .foregroundStyle(.secondary)
         }
         .navigationTitle("相册清理")
@@ -125,7 +154,7 @@ private struct PhotoPermission: View {
         Section {
             switch photos.access {
             case .undecided:
-                Text("扫描只读，用于查找截图、视频、录屏及相似、模糊或过暗的照片。照片不会上传。需要读写权限，只有你勾选并确认后才会移入「最近删除」。")
+                Text("需要读写权限来扫描照片和视频。压缩视频或导出 Live Photo 静态图会在相册新增副本。移入「最近删除」需要另行确认。照片不会上传。")
                 Button("允许访问照片") { photos.authorize() }.disabled(photos.requesting)
             case .restricted, .denied:
                 Text(photos.access == .denied ? "未允许访问，无法列出照片。" : "当前设备限制了照片访问，无法列出照片。")
@@ -150,10 +179,15 @@ private struct PhotoPage: View {
     @EnvironmentObject private var photos: PhotoModel
     @EnvironmentObject private var storage: StorageModel
     @State private var sizeFirst = false
-    let mode: PhotoMode
+    @State private var mode: PhotoMode
+
+    init(mode: PhotoMode) {
+        _mode = State(initialValue: mode)
+    }
 
     var body: some View {
         List {
+            if mode.filter != nil { qualityControls }
             PhotoPermission()
             if let message = photos.message {
                 Section {
@@ -180,8 +214,30 @@ private struct PhotoPage: View {
                 selectionBar
             }
         }
-        .navigationTitle(mode.title)
+        .navigationTitle(mode.pageTitle)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var qualityControls: some View {
+        Section {
+            Picker("筛选照片", selection: Binding(
+                get: { mode },
+                set: { next in
+                    guard next != mode else { return }
+                    mode = next
+                    // 与重新扫描一致，换代、取消上一段任务并清空旧勾选。
+                    photos.start(next)
+                }
+            )) {
+                Text("模糊").tag(PhotoMode.blurry)
+                Text("过暗").tag(PhotoMode.dark)
+            }
+            .pickerStyle(.segmented)
+            .disabled(!photos.access.readable || photos.limitedEmpty || photos.requesting || photos.executing)
+            Text("这里只根据已经在这台手机上的缩略图打分，帮你筛选可能模糊或过暗的照片。它不是专业鉴定，也不会为了打分去下载 iCloud 原图。列表默认不勾选。")
+            Text("按拍摄时间从新到旧排列。纯色、夜景或深色模式截图也可能入选。切换时会重新扫描并清空勾选。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder private var controls: some View {
@@ -206,12 +262,12 @@ private struct PhotoPage: View {
             if mode == .similar {
                 Text("Vision 仅比较按拍摄时间相邻的每批最多 32 张本机缩略图。跨批可能漏分，相似不代表相同。")
                     .font(.footnote).foregroundStyle(.secondary)
-            } else if mode.filter != nil {
-                Text("基于本地缩略图离线辅助筛选，仅作参考。纯色或夜景也可能入选，请逐张核对。")
-                Text(mode == .blurry ? "清晰度从低到高，分数相同时新照片优先。" : "亮度从低到高，分数相同时新照片优先。")
-                    .font(.footnote).foregroundStyle(.secondary)
             } else if mode.isVideo {
                 Text("大视频包含录屏，两处体积不能相加。录屏仅列系统标记的视频，导入或转码后可能漏检。按体积排序时，大小未知的项目排在最后。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let action = mode.conversionTitle {
+                Text("点「\(action)」单独另存一份。勾选只用于移入「最近删除」。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -250,8 +306,21 @@ private struct PhotoPage: View {
                     }
                 }
             }
+        } else if mode.filter != nil {
+            if !scan.matches.isEmpty {
+                Section(mode == .blurry ? "可能模糊" : "可能过暗") {
+                    ForEach(scan.matches) { row in selectable(row, recommended: false) }
+                }
+            }
+            if !scan.unscored.isEmpty {
+                Section("未在本机，未评分") {
+                    Text("无法取得缩略图时，原件仍可能在本机。请逐项核对原件位置。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    ForEach(scan.unscored) { row in selectable(row, recommended: false) }
+                }
+            }
         } else {
-            ForEach(mode == .videos || (mode.filter == nil && sizeFirst) ? scan.bySize : scan.orderedRows) { row in
+            ForEach(mode == .videos || sizeFirst ? scan.bySize : scan.orderedRows) { row in
                 selectable(row, recommended: false)
             }
         }
@@ -259,21 +328,35 @@ private struct PhotoPage: View {
 
     private func selectable(_ row: PhotoRow, recommended: Bool) -> some View {
         let selected = photos.selection.contains(row.id)
-        return Button {
-            var next = photos.selection
-            if !next.insert(row.id).inserted { next.remove(row.id) }
-            photos.select(next)
-        } label: {
-            HStack {
-                PhotoDetail(row: row, recommended: recommended)
-                Spacer(minLength: 2)
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.title2).foregroundStyle(.teal)
+        let rowMode = mode
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                guard photos.scan?.mode == rowMode, photos.scan?.rows[row.id] == row else { return }
+                var next = photos.selection
+                if !next.insert(row.id).inserted { next.remove(row.id) }
+                photos.select(next)
+            } label: {
+                HStack {
+                    PhotoDetail(row: row, recommended: recommended)
+                    Spacer(minLength: 2)
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.title2).foregroundStyle(.teal)
+                }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityValue(selected ? "已选" : "未选")
+            .accessibilityHint("勾选用于移入「最近删除」。")
+
+            if let action = rowMode.conversionTitle {
+                Button(action) {
+                    guard photos.scan?.mode == rowMode, photos.scan?.rows[row.id] == row else { return }
+                    photos.openConversion(row, storage: storage)
+                }
+                .buttonStyle(.bordered)
+                .disabled(photos.executing || photos.requesting || storage.busy)
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityValue(selected ? "已选" : "未选")
     }
 
     private var selectionBar: some View {

@@ -26,7 +26,7 @@ public struct PhotoCommit {
 
     public mutating func submit(current: DeletionReview, visibleIDs: Set<String>,
                                 writable: Bool, targetIDs: [String],
-                                perform: () -> Void) throws {
+                                perform: () throws -> Void) throws {
         guard case let .checking(confirmed, groups, scope) = phase
         else { throw DeletionReview.Rejection.missingConfirmation }
         phase = .closed
@@ -35,7 +35,7 @@ public struct PhotoCommit {
         else { throw DeletionReview.Rejection.changedSinceConfirmation }
         try current.validate(confirmedReview: confirmed, fullGroupConfirmations: groups)
         phase = .submitted
-        perform()
+        try perform()
     }
 
     // 已提交后变更通知可能比系统回调更早到达。只有首次回调可以结算。

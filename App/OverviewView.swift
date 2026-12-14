@@ -3,9 +3,16 @@ import SwiftUI
 
 struct OverviewView: View {
     @EnvironmentObject private var storage: StorageModel
+    @EnvironmentObject private var photos: PhotoModel
 
     var body: some View {
         List {
+            if let interrupted = photos.interrupted {
+                Section("上次相册转换") {
+                    Text(interrupted)
+                    Button("已核对，关闭提示") { photos.acknowledgeInterruption() }
+                }
+            }
             Section {
                 if let sample = storage.current {
                     VStack(alignment: .leading, spacing: 6) {
@@ -115,14 +122,20 @@ private struct RecordRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(record.start.source.title).font(.headline)
+            Text(record.start.source == .overview ? "总览" : record.start.source.title).font(.headline)
             Text("可用空间变化约 " + SpaceFormat.change(record.change))
                 .font(.title3.bold().monospacedDigit())
             SampleLabel(title: "清理前", sample: record.start.before)
             SampleLabel(title: "清理后", sample: record.after)
             if let estimate = record.photo {
                 Text("\(estimate.count) 项已移入「最近删除」，期间仍可能占用空间。")
-                EstimateLabel(estimate: estimate)
+                if let copy = estimate.copyBytes, let original = estimate.knownBytes, let net = estimate.localBytes {
+                    Text("原件约 " + SpaceFormat.size(original) + " · 副本约 " + SpaceFormat.size(copy))
+                    Text("预计净省约 " + SpaceFormat.size(net))
+                    if copy > original { Text("副本更大，净省按 0 记录。") }
+                } else {
+                    EstimateLabel(estimate: estimate)
+                }
             } else {
                 Text("手动测量，无法统计删除项数或预计释放量。")
                     .font(.footnote)
