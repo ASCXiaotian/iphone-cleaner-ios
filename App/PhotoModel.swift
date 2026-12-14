@@ -24,7 +24,13 @@ final class PhotoModel: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var moved = false
     @Published private(set) var executing = false
-    @Published var preview: PhotoPreview?
+    @Published var preview: PhotoPreview? {
+        didSet {
+            if oldValue != nil, preview == nil, !executing, message == nil {
+                message = "已取消，保留原勾选。"
+            }
+        }
+    }
 
     private let reader: any PhotoReading
     private let writer: any PhotoWriting
@@ -167,7 +173,8 @@ final class PhotoModel: ObservableObject {
                 guard token == scanID, stamp == observer?.current else { return }
                 guard PhotoAccess.current == access else { refreshAccess(); return }
                 scan = result
-                let selectable = mode == .similar ? Set(result.groups.flatMap { $0.items.map(\.id) }) : Set(result.rows.keys)
+                let selectable = mode == .similar ? Set(result.groups.flatMap { $0.items.map(\.id) })
+                    : Set(result.orderedRows.map(\.id))
                 retryIDs.formIntersection(selectable)
                 setSelection(retryIDs)
                 if result.partial { message = "已停止。仅保留完成的批次，请按需重新扫描。" }
@@ -215,6 +222,7 @@ final class PhotoModel: ObservableObject {
         }
         do {
             let review = try scan.review(selection, at: Date())
+            message = nil
             preview = PhotoPreview(scan: scan, review: review)
         } catch { message = "选择无效、项目超过 500 或体积合计溢出，请分批重新选择。" }
     }
@@ -290,7 +298,7 @@ final class PhotoModel: ObservableObject {
             invalidate()
             refreshMode = mode
         } else if PhotoAccess.current.readable {
-            retryIDs = ids
+            retryIDs = status.retrySelection(ids)
             if scan == nil { refreshMode = mode }
         }
         finish(text + note)

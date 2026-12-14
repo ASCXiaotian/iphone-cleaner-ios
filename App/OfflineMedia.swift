@@ -26,6 +26,29 @@ enum OfflineMedia {
         }
     }
 
+    static func quality(_ asset: PHAsset) async -> PhotoQuality? {
+        guard let image = await thumbnail(asset, side: 160), let cg = image.cgImage,
+              !Task.isCancelled, cg.width >= 2, cg.height >= 2 else { return nil }
+        return autoreleasepool {
+            // 保留宽高比。旋转和镜像不改变双向平均梯度或亮度，避免另建全尺寸位图。
+            let scale = min(1, 160.0 / Double(max(cg.width, cg.height)))
+            let width = Int(Double(cg.width) * scale)
+            let height = Int(Double(cg.height) * scale)
+            guard width >= 2, height >= 2 else { return nil }
+            var pixels = [UInt8](repeating: 0, count: width * height)
+            let rendered = pixels.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Bool in
+                guard let context = CGContext(data: buffer.baseAddress, width: width, height: height,
+                                              bitsPerComponent: 8, bytesPerRow: width,
+                                              space: CGColorSpaceCreateDeviceGray(),
+                                              bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+                context.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+                return true
+            }
+            guard rendered, !Task.isCancelled else { return nil }
+            return PhotoQuality(gray: pixels, width: width, height: height)
+        }
+    }
+
     static func feature(_ asset: PHAsset) async -> VNFeaturePrintObservation? {
         guard let image = await thumbnail(asset), let cg = image.cgImage, !Task.isCancelled else { return nil }
         return autoreleasepool {

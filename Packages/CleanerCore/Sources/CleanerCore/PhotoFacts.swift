@@ -1,6 +1,14 @@
 import Foundation
 
 public enum PhotoFacts {
+    public static func duration(_ interval: TimeInterval) -> String {
+        guard interval >= 0, let seconds = Int(exactly: interval.rounded(.down)) else { return "未知" }
+        func padded(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
+        let minutes = seconds / 60
+        let prefix = minutes < 60 ? "\(minutes)" : "\(minutes / 60):\(padded(minutes % 60))"
+        return prefix + ":" + padded(seconds % 60)
+    }
+
     /// 只接收整数。拒绝布尔、浮点、负值以及超出公开 Int 范围的数。
     public static func bytes(_ number: NSNumber?) -> UInt64? {
         guard let number, ["s", "S", "i", "I", "l", "L", "q", "Q"].contains(String(cString: number.objCType)),
