@@ -11,12 +11,12 @@ final class ConversionReviewTests: XCTestCase {
     private let smaller = Review.Geometry(width: 320, height: 240, orientation: .up)
     private let rotated = Review.Geometry(width: 640, height: 480, orientation: .down)
 
-    private func start(_ media: Review.Media? = nil, bytes: Int64? = 100, estimate: Int64 = 51,
-                       free: Int64 = 200_000_077, features: Set<Review.Feature>? = [],
+    private func start(_ media: Review.Media? = nil, bytes: Int64? = 100, location: MediaItem.Location = .local,
+                       move: Bool = true, free: Int64 = .max, features: Set<Review.Feature>? = [],
                        shape: Review.Geometry? = nil, identity: Review.Identity? = nil,
                        scope: String = "scope") throws -> Review {
         try Review(original: identity ?? original, media: media ?? video, features: features,
-                   originalBytes: bytes, estimatedOutput: estimate, availableBytes: free,
+                   originalBytes: bytes, location: location, shouldMoveFile: move, availableBytes: free,
                    expected: shape ?? size, authorizationRevision: scope)
     }
 
@@ -35,7 +35,9 @@ final class ConversionReviewTests: XCTestCase {
     private func verify(_ review: inout Review, metadata: Bool = true, id: String? = "c",
                         type: Review.Media? = .video(duration: 10, hasAudio: true),
                         decodable: Bool = true, shape: Review.Geometry? = nil) throws {
-        try review.verifySaved(metadataPreserved: metadata, placeholderID: id, reloaded: copy,
+        try review.submitWrite()
+        try review.recordWrite(.saved(placeholderID: id))
+        try review.verifySaved(metadataPreserved: metadata, reloaded: copy,
                                type: type, decodable: decodable, geometry: shape ?? size)
     }
 
@@ -44,22 +46,58 @@ final class ConversionReviewTests: XCTestCase {
                                  authorizationRevision: "scope")
     }
 
-    func test_P0_VC_01_spaceCeilingAndInvalidPreflight() throws {
-        for (estimate, required): (Int64, Int64) in [(1, 200_000_002), (50, 200_000_075),
-                                                   (51, 200_000_077), (9_007_199_254_740_993, 13_510_799_082_111_490)] {
-            XCTAssertNoThrow(try start(bytes: .max, estimate: estimate, free: required))
-            XCTAssertThrowsError(try start(bytes: .max, estimate: estimate, free: required - 1)) {
-                XCTAssertEqual($0 as? Review.Failure, .insufficientSpace)
+    func test_P0_VC_01_originalSpaceCeilingExactAndOneByteShort() throws {
+        // 包含超过 Double 连续整数范围的奇数，以及两种策略可表示的最大原件。
+        let cases: [(Int64, Bool, Int64)] = [
+            (1, true, 200_000_002), (50, true, 200_000_075), (51, true, 200_000_077),
+            (1, false, 200_000_002), (50, false, 200_000_100), (51, false, 200_000_102),
+            (9_007_199_254_740_993, true, 13_510_799_082_111_490),
+            (9_007_199_254_740_993, false, 18_014_398_709_481_986),
+            (6_148_914_691_103_183_871, true, .max),
+            (4_611_686_018_327_387_903, false, .max - 1)
+        ]
+        for media in [video, .livePhoto] {
+            for (bytes, move, required) in cases {
+                let review = try start(media, bytes: bytes, move: move, free: required)
+                XCTAssertEqual(review.shouldMoveFile, move)
+                XCTAssertThrowsError(try start(media, bytes: bytes, move: move, free: required - 1)) {
+                    XCTAssertEqual($0 as? Review.Failure, .insufficientSpace)
+                }
             }
         }
+    }
+
+    func test_P0_VC_01_unrepresentableThresholdAlwaysRefuses() {
+        for (move, firstOverflow): (Bool, Int64) in [(true, 6_148_914_691_103_183_872),
+                                                    (false, 4_611_686_018_327_387_904)] {
+            for bytes in [firstOverflow, .max - 7, .max] {
+                XCTAssertThrowsError(try start(bytes: bytes, move: move, free: .max)) {
+                    XCTAssertEqual($0 as? Review.Failure, .insufficientSpace)
+                }
+            }
+        }
+    }
+
+    func test_P0_VC_03_liveAndVideoRequireKnownLocalOriginal() {
+        for media in [video, .livePhoto] {
+            for move in [true, false] {
+                for location: MediaItem.Location in [.cloud, .unknown] {
+                    XCTAssertThrowsError(try start(media, location: location, move: move)) {
+                        XCTAssertEqual($0 as? Review.Failure, .originalNotLocal)
+                    }
+                }
+                XCTAssertThrowsError(try start(media, bytes: nil, move: move)) {
+                    XCTAssertEqual($0 as? Review.Failure, .invalidInput)
+                }
+            }
+        }
+    }
+
+    func test_P0_VC_01_invalidPreflightAndUnsupportedFeatures() {
         for bad: Int64 in [.min, -1, 0] {
             XCTAssertThrowsError(try start(bytes: bad))
-            XCTAssertThrowsError(try start(estimate: bad))
             XCTAssertThrowsError(try start(free: bad))
         }
-        XCTAssertThrowsError(try start(bytes: nil))
-        XCTAssertThrowsError(try start(estimate: .max, free: .max))
-        XCTAssertThrowsError(try start(estimate: .max / 3 * 2, free: .max))
         XCTAssertThrowsError(try start(.still))
         for feature: Review.Feature in [.hdr, .dolbyVision, .slowMotion, .cinematic] {
             XCTAssertThrowsError(try start(features: [feature])) {
@@ -78,7 +116,7 @@ final class ConversionReviewTests: XCTestCase {
             XCTAssertThrowsError(try review.checkExport(file(size)))
             XCTAssertThrowsError(try verify(&review))
         }
-        for bytes: Int64 in [10, 100, 101, Int64.max - 7, .max] {
+        for bytes: Int64 in [10, 100, 101, 6_148_914_691_103_183_870, 6_148_914_691_103_183_871] {
             let limit = bytes - 1 - (bytes - 1) / 10
             var pass = try start(bytes: bytes)
             XCTAssertNoThrow(try pass.checkExport(file(limit)))
@@ -122,7 +160,71 @@ final class ConversionReviewTests: XCTestCase {
             var review = try start()
             XCTAssertThrowsError(try review.checkExport(temp))
             XCTAssertThrowsError(try review.checkExport(file()))
-            XCTAssertEqual(review.finish(systemMoved: nil, cleanup: .complete).original, .retained)
+            XCTAssertEqual(try review.finish(systemMoved: nil, cleanup: .complete).original, .retained)
+        }
+    }
+
+    func test_P0_VC_01_cancelBeforeWriteStopsExportAndSubmission() throws {
+        for live in [false, true] {
+            for var review in [try start(live ? .livePhoto : video), try exported(live: live)] {
+                XCTAssertTrue(review.canCancel)
+                try review.cancel()
+                XCTAssertFalse(review.canCancel)
+                XCTAssertThrowsError(try review.checkExport(file()))
+                XCTAssertThrowsError(try review.submitWrite())
+                XCTAssertThrowsError(try review.recordWrite(.saved(placeholderID: "c")))
+                let result = try review.finish(systemMoved: nil, cleanup: .complete)
+                XCTAssertEqual(result.original, .retained)
+                XCTAssertEqual(result.copy, .notWritten)
+            }
+        }
+    }
+
+    func test_P0_VC_03_writeSubmissionDisablesCancellationThroughRemoval() throws {
+        for live in [false, true] {
+            var review = try exported(live: live)
+            let type: Review.Media = live ? .still : video
+            try review.submitWrite()
+            XCTAssertFalse(review.canCancel)
+            XCTAssertThrowsError(try review.cancel())
+            XCTAssertThrowsError(try review.submitWrite())
+            XCTAssertThrowsError(try review.finish(systemMoved: nil, cleanup: .complete))
+            XCTAssertThrowsError(try review.verifySaved(metadataPreserved: true, reloaded: copy,
+                                                       type: type, decodable: true, geometry: size))
+            try review.recordWrite(.saved(placeholderID: "c"))
+            XCTAssertThrowsError(try review.recordWrite(.failed))
+            XCTAssertFalse(review.canCancel)
+            XCTAssertThrowsError(try review.cancel())
+            try review.verifySaved(metadataPreserved: true, reloaded: copy,
+                                   type: type, decodable: true, geometry: size)
+            XCTAssertFalse(review.canCancel)
+            XCTAssertThrowsError(try review.cancel())
+            var keep = review
+            let kept = try keep.finish(systemMoved: nil, cleanup: .complete)
+            XCTAssertEqual(kept.original, .retained)
+            XCTAssertEqual(kept.copy, .verified)
+            try submit(&review)
+            XCTAssertFalse(review.canCancel)
+            XCTAssertThrowsError(try review.cancel())
+            let moved = try review.finish(systemMoved: true, cleanup: .complete)
+            XCTAssertEqual(moved.original, .movedToRecentlyDeleted)
+            XCTAssertEqual(moved.copy, .verified)
+            XCTAssertFalse(review.canCancel)
+        }
+    }
+
+    func test_P0_VC_01_failedOrInterruptedWriteNeverAuthorizesRemoval() throws {
+        for (receipt, state): (Review.WriteResult, Review.CopyState) in [(.failed, .notWritten), (.unknown, .unknown)] {
+            var review = try exported()
+            try review.submitWrite()
+            try review.recordWrite(receipt)
+            XCTAssertFalse(review.canCancel)
+            XCTAssertThrowsError(try review.recordWrite(.saved(placeholderID: "c")))
+            XCTAssertThrowsError(try submit(&review))
+            let result = try review.finish(systemMoved: true, cleanup: .failed(reason: "只读"))
+            XCTAssertEqual(result.original, .retained)
+            XCTAssertEqual(result.copy, state)
+            XCTAssertEqual(result.cleanup, .failed(reason: "只读"))
         }
     }
 
@@ -132,10 +234,15 @@ final class ConversionReviewTests: XCTestCase {
             for identity: Review.Identity? in [nil, original, .init(id: "", version: "x"),
                                                .init(id: " c", version: "x"), .init(id: "c", version: "")] {
                 var review = try exported(live: live)
-                XCTAssertThrowsError(try review.verifySaved(metadataPreserved: true, placeholderID: identity?.id,
+                try review.submitWrite()
+                try review.recordWrite(.saved(placeholderID: identity?.id))
+                XCTAssertThrowsError(try review.verifySaved(metadataPreserved: true,
                                                             reloaded: identity, type: type, decodable: true,
                                                             geometry: size))
                 XCTAssertThrowsError(try submit(&review))
+                let result = try review.finish(systemMoved: nil, cleanup: .complete)
+                XCTAssertEqual(result.original, .retained)
+                XCTAssertEqual(result.copy, .retainedUnverified)
             }
             for id: String? in [nil, "", "other"] {
                 var review = try exported(live: live)
@@ -157,10 +264,12 @@ final class ConversionReviewTests: XCTestCase {
             XCTAssertThrowsError(try verify(&unreadable, type: type, decodable: false))
             for shape in [nil, smaller, rotated] {
                 var review = try exported(live: live)
-                XCTAssertThrowsError(try review.verifySaved(metadataPreserved: true, placeholderID: "c",
+                try review.submitWrite()
+                try review.recordWrite(.saved(placeholderID: "c"))
+                XCTAssertThrowsError(try review.verifySaved(metadataPreserved: true,
                                                             reloaded: copy, type: type, decodable: true,
                                                             geometry: shape))
-                XCTAssertEqual(review.finish(systemMoved: true, cleanup: .complete).original, .retained)
+                XCTAssertEqual(try review.finish(systemMoved: true, cleanup: .complete).original, .retained)
             }
         }
     }
@@ -188,7 +297,7 @@ final class ConversionReviewTests: XCTestCase {
         var unsaved = try exported()
         XCTAssertThrowsError(try submit(&unsaved))
         var cancelled = try exported()
-        XCTAssertEqual(cancelled.finish(systemMoved: nil, cleanup: .complete).original, .retained)
+        XCTAssertEqual(try cancelled.finish(systemMoved: nil, cleanup: .complete).original, .retained)
         XCTAssertThrowsError(try verify(&cancelled))
     }
 
@@ -208,17 +317,17 @@ final class ConversionReviewTests: XCTestCase {
                 XCTAssertThrowsError(try review.submitRemoval(confirmed: consent, currentOriginal: source,
                                                                currentCopy: saved, authorizationRevision: scope))
                 XCTAssertThrowsError(try submit(&review))
-                XCTAssertEqual(review.finish(systemMoved: nil, cleanup: .complete).original, .retained)
+                XCTAssertEqual(try review.finish(systemMoved: nil, cleanup: .complete).original, .retained)
             }
             try submit(&verified)
-            XCTAssertEqual(verified.finish(systemMoved: true, cleanup: .complete).original, .movedToRecentlyDeleted)
+            XCTAssertEqual(try verified.finish(systemMoved: true, cleanup: .complete).original, .movedToRecentlyDeleted)
         }
     }
 
     func test_P0_VC_01_cleanupFailureNeverRewritesOriginalOrInventsRollback() throws {
         let failed = Review.Cleanup.failed(reason: "只读")
         var interrupted = try start()
-        let retained = interrupted.finish(systemMoved: nil, cleanup: failed)
+        let retained = try interrupted.finish(systemMoved: nil, cleanup: failed)
         XCTAssertEqual(retained.original, .retained)
         XCTAssertEqual(retained.cleanup, failed)
         for (moved, state): (Bool?, Review.OriginalState) in [(true, .movedToRecentlyDeleted),
@@ -227,10 +336,10 @@ final class ConversionReviewTests: XCTestCase {
             try verify(&review)
             try submit(&review)
             XCTAssertThrowsError(try submit(&review))
-            let outcome = review.finish(systemMoved: moved, cleanup: failed)
+            let outcome = try review.finish(systemMoved: moved, cleanup: failed)
             XCTAssertEqual(outcome.original, state)
             XCTAssertEqual(outcome.cleanup, failed)
-            XCTAssertEqual(review.finish(systemMoved: false, cleanup: .complete).original, state)
+            XCTAssertEqual(try review.finish(systemMoved: false, cleanup: .complete).original, state)
         }
     }
 }

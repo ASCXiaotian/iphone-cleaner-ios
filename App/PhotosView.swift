@@ -73,16 +73,17 @@ struct PhotoSummarySection: View {
                     Text("扫描后显示当前类别的本机估算。")
                 }
             }
-            PhotoLinks()
+            PhotoLinks(modes: [.screenshots, .videos, .similar])
         }
     }
 }
 
 private struct PhotoLinks: View {
     @EnvironmentObject private var photos: PhotoModel
+    let modes: [PhotoMode]
 
     var body: some View {
-        ForEach(PhotoMode.allCases) { mode in
+        ForEach(modes) { mode in
             NavigationLink {
                 PhotoPage(mode: mode)
             } label: {
@@ -100,7 +101,7 @@ struct PhotosView: View {
     var body: some View {
         List {
             PhotoPermission()
-            Section("选择扫描范围") { PhotoLinks() }
+            Section("选择扫描范围") { PhotoLinks(modes: PhotoMode.allCases) }
             Text("只在本机分析，不主动下载 iCloud 原件。推荐保留项仅供参考，所有项目由你手动勾选。")
                 .foregroundStyle(.secondary)
         }

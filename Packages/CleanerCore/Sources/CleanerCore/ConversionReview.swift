@@ -37,43 +37,53 @@ public struct ConversionReview {
         case still(decodable: Bool, geometry: Geometry)
     }
     public enum Failure: Error {
-        case invalidInput, unsupportedFeatures, insufficientSpace, wrongStep
+        case invalidInput, originalNotLocal, unsupportedFeatures, insufficientSpace, wrongStep
         case invalidExport, insufficientSavings, invalidCopy, notConfirmed
     }
+    public enum WriteResult { case failed, unknown, saved(placeholderID: String?) }
+    public enum CopyState { case notWritten, unknown, retainedUnverified, verified }
     public enum OriginalState { case retained, movedToRecentlyDeleted, unknown }
     public enum Cleanup: Equatable { case complete, failed(reason: String) }
     public struct Outcome: Equatable {
         public let original: OriginalState
+        public let copy: CopyState
         public let cleanup: Cleanup
     }
 
     private enum Phase {
-        case exporting, readyToSave, awaitingConfirmation(Identity), submitted, closed
+        case exporting, readyToSave, writeSubmitted, awaitingVerification(String?)
+        case awaitingConfirmation(Identity), removalSubmitted, closed
     }
     private var phase = Phase.exporting
     private var state = OriginalState.retained
+    private var copyState = CopyState.notWritten
     private let original: Identity
     private let media: Media
     private let bytes: Int64
     private let expected: Geometry
     private let scope: String
     public let warning: String?
+    /// 入库须沿用本次预检的选项，策略变化时重新预检。
+    public let shouldMoveFile: Bool
 
-    /// 第 1 步。availableBytes 取自 important usage。用减法避免乘 1.5、求和或转浮点时溢出/失真。
+    /// 第 1 步。availableBytes 取自 important usage，仅对已核实在本机的原件预检。
     public init(original: Identity, media: Media, features: Set<Feature>?, originalBytes: Int64?,
-                estimatedOutput: Int64, availableBytes: Int64, expected: Geometry,
+                location: MediaItem.Location, shouldMoveFile: Bool, availableBytes: Int64, expected: Geometry,
                 authorizationRevision: String) throws {
         try validateIDs([original.id])
         try validateIDs([original.version])
         try validateIDs([authorizationRevision])
-        guard let originalBytes, originalBytes > 0, estimatedOutput > 0,
+        guard location == .local else { throw Failure.originalNotLocal }
+        guard let originalBytes, originalBytes > 0,
               expected.width > 0, expected.height > 0,
               !expected.width.multipliedReportingOverflow(by: expected.height).overflow
         else { throw Failure.invalidInput }
         guard features?.isEmpty == true else { throw Failure.unsupportedFeatures }
+        // 先扣余量与一份原件，再比较剩下的半份（向上取整）或一整份。无需乘法或浮点转换。
         let reserve: Int64 = 200_000_000
-        guard availableBytes >= reserve, availableBytes - reserve >= estimatedOutput,
-              availableBytes - reserve - estimatedOutput >= estimatedOutput / 2 + estimatedOutput % 2
+        let extra = shouldMoveFile ? originalBytes / 2 + originalBytes % 2 : originalBytes
+        guard availableBytes >= reserve, availableBytes - reserve >= originalBytes,
+              availableBytes - reserve - originalBytes >= extra
         else { throw Failure.insufficientSpace }
         switch media {
         case let .video(duration, _):
@@ -87,6 +97,7 @@ public struct ConversionReview {
         self.original = original
         self.media = media
         self.bytes = originalBytes
+        self.shouldMoveFile = shouldMoveFile
         self.expected = expected
         self.scope = authorizationRevision
     }
@@ -100,11 +111,25 @@ public struct ConversionReview {
         return actual >= duration - tolerance && actual <= duration + tolerance
     }
 
-    // 顺序错误也使本次核验失效。提交后的事实只能由系统回执结算。
+    public var canCancel: Bool {
+        switch phase {
+        case .exporting, .readyToSave: return true
+        default: return false
+        }
+    }
+
+    public mutating func cancel() throws {
+        guard canCancel else { throw Failure.wrongStep }
+        phase = .closed
+    }
+
+    // 顺序错误使核验失效，但重复点击不能吞掉已提交的写入或删除回执。
     private mutating func takeStep() -> Phase {
         let step = phase
-        if case .submitted = step { return step }
-        phase = .closed
+        switch step {
+        case .writeSubmitted, .removalSubmitted: break
+        default: phase = .closed
+        }
         return step
     }
 
@@ -125,10 +150,30 @@ public struct ConversionReview {
         phase = .readyToSave
     }
 
-    /// 第 4–5 步。写入时沿用创建日期、位置和收藏状态。失败不得提供占位 ID。
-    public mutating func verifySaved(metadataPreserved: Bool, placeholderID: String?, reloaded: Identity?,
-                                     type: Media?, decodable: Bool, geometry: Geometry?) throws {
+    /// 第 4 步。与平台提交写入处于同一同步区间，从这里开始不可撤回。
+    public mutating func submitWrite() throws {
         guard case .readyToSave = takeStep() else { throw Failure.wrongStep }
+        phase = .writeSubmitted
+        copyState = .unknown
+    }
+
+    /// 仅处理首次写入回执。写入成功就保留副本，即使随后无法按占位 ID 回读。
+    public mutating func recordWrite(_ result: WriteResult) throws {
+        guard case .writeSubmitted = phase else { throw Failure.wrongStep }
+        phase = .closed
+        switch result {
+        case .failed: copyState = .notWritten
+        case .unknown: break
+        case let .saved(placeholderID):
+            copyState = .retainedUnverified
+            phase = .awaitingVerification(placeholderID)
+        }
+    }
+
+    /// 第 5 步。核实创建日期、位置和收藏状态已保留，并校验回读的副本。
+    public mutating func verifySaved(metadataPreserved: Bool, reloaded: Identity?,
+                                     type: Media?, decodable: Bool, geometry: Geometry?) throws {
+        guard case let .awaitingVerification(placeholderID) = takeStep() else { throw Failure.wrongStep }
         guard metadataPreserved, let reloaded, placeholderID == reloaded.id, decodable,
               geometry == expected else { throw Failure.invalidCopy }
         try validateIDs([original.id, reloaded.id])
@@ -138,6 +183,7 @@ public struct ConversionReview {
         case (.video, _) where matchesVideo(type): break
         default: throw Failure.invalidCopy
         }
+        copyState = .verified
         phase = .awaitingConfirmation(reloaded)
     }
 
@@ -147,16 +193,18 @@ public struct ConversionReview {
         guard case let .awaitingConfirmation(copy) = takeStep() else { throw Failure.wrongStep }
         guard confirmed, authorizationRevision == scope, currentOriginal == original, currentCopy == copy
         else { throw Failure.notConfirmed }
-        phase = .submitted
+        phase = .removalSubmitted
         state = .unknown
     }
 
     /// 第 7 步。只有提交后才采信系统回执。未收到回执不能推断原件仍在或已经移入。
-    public mutating func finish(systemMoved: Bool?, cleanup: Cleanup) -> Outcome {
-        if case .submitted = phase, let systemMoved {
+    public mutating func finish(systemMoved: Bool?, cleanup: Cleanup) throws -> Outcome {
+        // 不能用提前结算代替取消。写入中断且无回执时，先明确记录 .unknown。
+        if case .writeSubmitted = phase { throw Failure.wrongStep }
+        if case .removalSubmitted = phase, let systemMoved {
             state = systemMoved ? .movedToRecentlyDeleted : .retained
         }
         phase = .closed
-        return Outcome(original: state, cleanup: cleanup)
+        return Outcome(original: state, copy: copyState, cleanup: cleanup)
     }
 }

@@ -2,6 +2,8 @@
 
 原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.2 Slice 1 提供容量、手动测量、五份缓存向导和六类相册复核。默认零扩展。
 
+总览按顺序保留截图、大视频、相似照片、清理向导四个入口（N-01）。总览的相册链接使用显式列表。相册标签页展示所有已接入的类别，包括录屏、模糊照片和过暗照片。
+
 ## 分层与数据流
 
 | 层 | 当前职责 | 后续边界 |
@@ -62,7 +64,8 @@
 - **相似（PH-08）**。按拍摄时间降序和稳定 ID 划分最多 32 项一批。串行取最大 320 点目标缩略图，用 [Vision 特征](https://developer.apple.com/documentation/vision/analyzing-image-similarity-with-feature-print) 固定 revision 1 和 scaleFit，在批内按 ID 顺序加入每个成员距离均不超过 5 的第一组。阈值为初始保守经验值，需 M-06 真机校准。无全库距离矩阵，跨批可能漏分。取消保留已完成批次。跳过数包含无法取得特征或比较失败的项目。旧摘要和感知哈希路径保留给原有测试，不用于实际扫描。仅当 hasAdjustments 为真时，以 modificationDate 近似编辑时间。元数据变化也可能更新此时间，所有项目的修改时间均参与版本复核。
 
 ### 后续媒体能力（V0.2）
-- Slice 1 仅在 CleanerCore 实现 `ConversionReview`。平台须提供完整的轨道、元数据和身份版本证据，不能复用旧的判定。临时文件与相册回读分步核验，副本通过后仍须独立确认、双验和统一删除复核。提交后无系统回执记为结果未知，临时清理错误单列。尚无实际转换、写入或删除原件的调用。
+- Slice 1 仅在 CleanerCore 实现 `ConversionReview` 纯判定。视频与 Live Photo 均须核实原件在本机且大小已知、为正。平台取原件时禁联网。按重要用途可用容量预检，移动入库（`shouldMoveFile = true`）至少需要 `ceil(原件字节 × 1.5) + 200_000_000` 字节，复制入库至少需要 `原件字节 × 2 + 200_000_000` 字节。用整数分步扣减，超过可表示范围按空间不足处理。入库方式改变须重新预检。
+- 从导出开始到提交写入前均可取消。第 4 步 `submitWrite()` 起禁止取消，等待首次写入回执。写入成功后按占位 ID 回读，复验失败保留原件与已写入的副本并提示，不进入删除询问。回执缺失时副本状态未知。复验通过后仍须单独确认、双验和统一删除复核，提交删除后缺回执则原件状态未知。临时文件清理错误单列。尚未接入真实转换、写入或原件删除。
 - Live Photo 静态化只新建静态资源，明确提示会丢失动态画面与声音。图像压缩使用 Image I/O，视频转码使用 [AVFoundation](https://developer.apple.com/documentation/avfoundation/avassetexportsession)。检查工作空间后写出新副本，待保存成功后按新 ID 回读，确认与原件不同、能解码或播放，核对尺寸、时长、声音、方向与预期大小。失败、取消、节省不足或无法核实都保留原件。
 - 核验副本后展示对比，删除原件需要另一次明确确认，并复核原件与新副本。分组删除也须逐组复核。仅此后可在 `PHPhotoLibrary.performChanges` 中调用 [PHAssetChangeRequest.deleteAssets](https://developer.apple.com/documentation/photos/phassetchangerequest)，尊重系统确认与回调。删除通常进入[最近删除](https://support.apple.com/zh-cn/104967)，iCloud 照片可能同步删除其他设备上的内容。不自动清空，不承诺即时释放或一定可恢复。
 
