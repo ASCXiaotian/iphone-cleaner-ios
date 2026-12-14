@@ -6,6 +6,7 @@ struct CleanerApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var storage = StorageModel()
     @StateObject private var photos = PhotoModel()
+    @StateObject private var folders = FolderModel()
 
     var body: some Scene {
         WindowGroup {
@@ -24,6 +25,18 @@ struct CleanerApp: App {
                     GuideList()
                 }
                 .tabItem { Label("缓存向导", systemImage: "list.bullet.rectangle") }
+
+                NavigationStack {
+                    List {
+                        NavigationLink {
+                            FolderView()
+                        } label: {
+                            Label("授权文件夹清理", systemImage: "folder")
+                        }
+                    }
+                    .navigationTitle("更多工具")
+                }
+                .tabItem { Label("更多工具", systemImage: "square.grid.2x2") }
             }
             .sheet(item: $photos.preview) { page in
                 PhotoConfirmation(page: page)
@@ -36,10 +49,12 @@ struct CleanerApp: App {
             }
             .environmentObject(photos)
             .environmentObject(storage)
+            .environmentObject(folders)
             .tint(.teal)
             .onAppear { photos.scene(scenePhase) }
             .onChange(of: scenePhase) { phase in
                 photos.scene(phase)
+                if phase != .active { folders.leaveForeground() }
                 if phase == .active { storage.refresh() }
             }
         }

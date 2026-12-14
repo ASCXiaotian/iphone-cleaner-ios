@@ -13,7 +13,7 @@ struct GuideList: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(guide.app).font(.headline)
-                            Text("本 App 不能删除这个 App 的数据。下面的步骤需要你在那个 App 或系统设置里自己操作。")
+                            Text(guide.scopeNotice)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                             if storage.history?.pending?.source == guide.source {
@@ -44,6 +44,7 @@ struct GuideDetail: View {
         case .qq: return URL(string: "mqq://")
         case .douyin: return URL(string: "snssdk1128://")
         case .rednote: return URL(string: "xhsdiscover://")
+        case .bilibili, .taobao, .kuaishou, .systemData, .authorizedFiles: return nil
         case .safari, .overview, .screenshots, .largeVideos, .similarPhotos,
              .screenRecordings, .blurryPhotos, .darkPhotos, .qualityPhotos, .livePhotos, .videoCompression: return nil
         }
@@ -52,9 +53,17 @@ struct GuideDetail: View {
     var body: some View {
         List {
             Section {
-                Text("本 App 不能删除这个 App 的数据。下面的步骤需要你在那个 App 或系统设置里自己操作。")
+                Text(guide.scopeNotice)
             }
             MeasurementSection(source: guide.source)
+                .id(guide.source)
+            Section {
+                DisclosureGroup {
+                    Text(guide.caution)
+                } label: {
+                    Label("操作前查看风险", systemImage: "exclamationmark.triangle")
+                }
+            }
             Section {
                 ForEach(guide.steps.indices, id: \.self) { index in
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -67,14 +76,7 @@ struct GuideDetail: View {
             } header: {
                 Text("手动操作路径")
             } footer: {
-                Text("参考路径尚未经真机核验。菜单可能随版本变化，请以本机提示为准，无法确认影响时请取消。")
-            }
-            Section {
-                DisclosureGroup {
-                    Text(guide.caution)
-                } label: {
-                    Label("操作前查看风险", systemImage: "exclamationmark.triangle")
-                }
+                Text("参考路径尚未经真机核验。菜单可能随版本变化，请以本机提示为准。无法确认影响时请取消。手动操作不保证释放空间。")
             }
             if let launchURL {
                 Section {

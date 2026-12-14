@@ -41,6 +41,14 @@ struct OverviewView: View {
             }
 
             PhotoSummarySection()
+            if let log = storage.history?.folderLog, !storage.busy {
+                Section("上次文件操作 · \(log.states.count) 项") {
+                    Text(log.start.before.capturedAt.formatted())
+                    Text(log.summary)
+                    Text("操作中断或记录未结算。序号对应确认页的顺序，请到「文件」核对。不会自动续删。")
+                    Button("已核对，关闭提示") { storage.acknowledge(log) }
+                }
+            }
             if let log = storage.history?.photoLog, log.requiresAttention {
                 Section("上次相册操作 · \(log.start.source.title) \(log.estimate.count) 项") {
                     Text(log.start.before.capturedAt.formatted())
@@ -74,7 +82,7 @@ struct OverviewView: View {
             }
 
             Section("能力与权限") {
-                Text("删除只会进入「最近删除」。")
+                Text("相册移入「最近删除」。授权文件夹中的程序删除可能永久丢失。")
                 Text("本 App 不能清理其他 App 的缓存。")
             }
         }
@@ -101,7 +109,7 @@ private struct HistoryView: View {
                             Text("变化合计超出可显示范围。")
                         }
                     } footer: {
-                        Text("只累计各次差值。手动测量与相册操作时段可能重叠，系统也会调整缓存，合计不代表实际释放。")
+                        Text("只累计各次差值。手动测量与相册或文件操作时段可能重叠，系统也会调整缓存，合计不代表实际释放。")
                     }
                     Section("从新到旧") {
                         ForEach(history.records) { record in
@@ -136,6 +144,8 @@ private struct RecordRow: View {
                 } else {
                     EstimateLabel(estimate: estimate)
                 }
+            } else if let files = record.files {
+                Text(files.summary)
             } else {
                 Text("手动测量，无法统计删除项数或预计释放量。")
                     .font(.footnote)

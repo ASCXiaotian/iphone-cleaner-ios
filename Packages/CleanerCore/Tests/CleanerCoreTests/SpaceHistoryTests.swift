@@ -50,6 +50,62 @@ final class SpaceHistoryTests: XCTestCase {
         XCTAssertTrue(history.records.isEmpty)
     }
 
+    func test_P0_GEN_05_versionOneGuideHistorySurvivesNewSourcesAndRelaunch() throws {
+        let legacy = """
+        {"version":1,"records":[{
+          "start":{"id":"00000000-0000-0000-0000-000000000001","source":"wechat",
+                   "before":{"totalBytes":100,"availableBytes":10,"capturedAt":1}},
+          "after":{"totalBytes":100,"availableBytes":12,"capturedAt":2}
+        }],"pending":{"id":"00000000-0000-0000-0000-000000000002","source":"safari",
+                      "before":{"totalBytes":100,"availableBytes":12,"capturedAt":3}}}
+        """
+        var history = try JSONDecoder().decode(SpaceHistory.self, from: Data(legacy.utf8))
+        let safari = try XCTUnwrap(history.pending)
+        XCTAssertEqual(safari.source, .safari)
+        XCTAssertThrowsError(try history.begin(.systemData, before: sample(4, 13)))
+        try history.finish(safari, after: sample(4, 11))
+        let sources: [MeasurementSource] = [.bilibili, .taobao, .kuaishou, .systemData]
+        for (index, source) in sources.enumerated() {
+            let time = Double(5 + index * 2)
+            try history.begin(source, before: sample(time, 12))
+            let start = try XCTUnwrap(history.pending)
+            history = try restored(history)
+            XCTAssertEqual(history.pending, start)
+            XCTAssertEqual(history.records.count, index + 2)
+            try history.finish(start, after: sample(time + 1, 11 + Int64(index)))
+            history = try restored(history)
+            XCTAssertNil(history.pending)
+            XCTAssertEqual(history.records.first?.start, start)
+            XCTAssertNil(history.records.first?.photo)
+        }
+        XCTAssertEqual(history.records.map(\.start.source.rawValue),
+                       ["systemData", "kuaishou", "taobao", "bilibili", "safari", "wechat"])
+        XCTAssertEqual(history.records.map(\.change), [2, 1, 0, -1, -1, 2])
+    }
+
+    func test_P0_GEN_07_switchingGuidesRejectsWrongSourceEvenWithSameIDAndSnapshot() throws {
+        let before = try sample(10, 20)
+        let after = try sample(11, 35)
+        var history = SpaceHistory()
+        try history.begin(.bilibili, before: before)
+        let start = try XCTUnwrap(history.pending)
+        for source in [MeasurementSource.taobao, .kuaishou, .systemData, .overview] {
+            XCTAssertThrowsError(try history.begin(source, before: before))
+            var other = SpaceHistory()
+            try other.begin(source, before: before, id: start.id)
+            let mismatched = try XCTUnwrap(other.pending)
+            XCTAssertThrowsError(try history.finish(mismatched, after: after))
+            XCTAssertThrowsError(try history.abandon(mismatched))
+            XCTAssertEqual(history.pending, start)
+            XCTAssertTrue(history.records.isEmpty)
+        }
+        try history.abandon(start)
+        try history.begin(.systemData, before: before)
+        XCTAssertThrowsError(try history.finish(start, after: after))
+        XCTAssertTrue(history.records.isEmpty)
+        XCTAssertEqual(try restored(history).pending?.source, .systemData)
+    }
+
     func test_P0_SB_01_rejectsInvalidTimeOrCapacityAndPreservesBefore() throws {
         XCTAssertNil(SpaceSnapshot(totalBytes: 1, availableBytes: 0,
                                    capturedAt: Date(timeIntervalSinceReferenceDate: .nan)))
