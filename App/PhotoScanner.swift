@@ -157,10 +157,8 @@ struct PhotoScanner: PhotoReading {
             let size = sizes[i].map { String($0) } ?? "?"
             return "\(r.type.rawValue):\(r.pixelWidth)x\(r.pixelHeight):\(size):\(r.uniformTypeIdentifier)"
         }.sorted().joined(separator: "|")
-        var edit = asset.hasAdjustments ? asset.modificationDate : nil
-        #if compiler(>=6.0)
-        if #available(iOS 18.0, *) { edit = asset.adjustmentTimestamp }
-        #endif
+        // 元数据变化也会更新修改时间，仅对确有调整的项目用它近似编辑时间。
+        let edit = asset.hasAdjustments ? asset.modificationDate : nil
         let modified = asset.modificationDate.map { String($0.timeIntervalSinceReferenceDate.bitPattern) } ?? "?"
         let version = "\(modified):\(asset.mediaSubtypes.rawValue):\(asset.pixelWidth)x\(asset.pixelHeight)" +
             ":\(asset.duration.bitPattern):\(asset.burstIdentifier ?? "-"):\(parts)"
