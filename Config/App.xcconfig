@@ -1,2 +1,3 @@
 PRODUCT_BUNDLE_IDENTIFIER = com.example.iphonecleaner
+SMS_APP_GROUP =
 #include? "App.local.xcconfig"

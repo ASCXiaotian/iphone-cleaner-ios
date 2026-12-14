@@ -1,0 +1,32 @@
+# Additive XcodeGen overlay. The application keeps its existing package and signing settings.
+include:
+  - project.yml
+targets:
+  iPhoneCleaner:
+    dependencies:
+      - target: SMSFilter
+        embed: true
+  SMSFilter:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SMSFilter
+    dependencies:
+      - package: CleanerCore
+        product: CleanerCore
+    configFiles:
+      Debug: Config/App.xcconfig
+      Release: Config/App.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: SMSFilter
+        PRODUCT_MODULE_NAME: SMSFilter
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).SMSFilter
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Config/SMSFilter.plist

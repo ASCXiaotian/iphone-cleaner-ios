@@ -1,6 +1,6 @@
 # Phase 1 架构
 
-原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.3 Slice 2 在「更多工具」依次提供授权文件夹、通讯录、日历。默认零扩展，无短信入口。启动及进入总览不请求任何数据访问权。
+原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.3 Slice 3 在「更多工具」依次提供授权文件夹、通讯录、日历，仅在确有扩展时显示短信过滤。启动及进入总览不请求任何数据访问权。
 
 总览按顺序保留截图、大视频、相似照片、清理向导四个入口（N-01）。相册按截图、录屏、大视频、相似照片、模糊与过暗照片、Live Photo 瘦身排列。压缩仅在录屏和大视频行内提供。
 
@@ -10,9 +10,10 @@
 | --- | --- | --- |
 | `App/` 视图 | 空间总览、相册清理、缓存向导、更多工具四个标签页，展示权限、进度、候选、复核与执行结果 | 不直接调用写入相册接口 |
 | App 用例与适配器 | 读取卷容量、持久化测量、尝试打开指定应用，按需授权，转换 PhotoKit 数据，计算 Vision 距离，重读并提交 | 平台对象不进入核心层 |
+| `SMSFilter/` 可选扩展 | IdentityLookup 回调、只读共享规则、返回分类 | 不写文件、不联网、不留存查询 |
 | `Packages/CleanerCore` | 快照校验、差值与格式化、历史状态和编解码、媒体分组、联系人合并、日历计划、文件判定、离线短信规则、向导配置 | 不自行申请权限、联网或读写用户文件 |
 
-依赖单向从 App 指向 CleanerCore。核心只用 Swift 标准库和跨平台 Foundation。单测通过公开接口提供人工构造的输入，Linux 上从仓库根目录运行 `swift test --package-path Packages/CleanerCore --build-system native`。CI 用 `bash Scripts/verify-core.sh` 检查导入并强制全部生产源码的可执行行覆盖率为 100%，详见[贡献指南](../CONTRIBUTING.md)。SwiftUI 和系统框架由 Apple SDK 编译，另做集成与设备测试。
+主 App 与可选扩展分别依赖 CleanerCore，各自可独立编译。核心只用 Swift 标准库和跨平台 Foundation。单测通过公开接口提供人工构造的输入，Linux 上从仓库根目录运行 `swift test --package-path Packages/CleanerCore --build-system native`。CI 用 `bash Scripts/verify-core.sh` 检查导入并强制全部生产源码的可执行行覆盖率为 100%，详见[贡献指南](../CONTRIBUTING.md)。SwiftUI 和系统框架由 Apple SDK 编译，另做集成与设备测试。
 
 ## 空间测量与本地历史（SB-01/02/04、I-07）
 
@@ -98,8 +99,12 @@
 
 4. R-04 沿用确认时按实例标识固定的顺序，序号从 1 开始。两份 `Calendar-<批次号>` 文件中，JSON 的 `entries[].number` 对应每个 VEVENT 的 `X-CLEANER-NUMBER`，批次号对应 `X-CLEANER-BATCH`。首次双文件读回核验通过后，将两份文件各自的 SHA-256 按 JSON、ICS 顺序拼接并再做 SHA-256，只把这个摘要追加到完整保护的待核对日志。持久化失败不暂存。重启后用户可在总览重选原文件夹，重新核对两个文件的摘要、批次号、顺序、逐项实例和日历的加盐摘要，只在内存中显示截短的标题、开始时间和原定时间。不查询日历、不续删。旧日志或尚未绑定摘要的批次保留原序号与状态，只提供手动对照。
 
-### 短信（仅 CleanerCore）
-- **离线短信**。`MessageFilter` 仅分类调用方传入的一条陌生号码新消息。发件人白名单优先，其次为黑名单、用户关键词和高危、赌博、营销预设。反诈提醒豁免预设。无网络、无内容存档、无系统扩展，主 App 不处理短信。
+### 短信（P0-SG-01/02、P1-SG-03/04）
+
+- `SMSInstallation` 从 `Bundle.main.builtInPlugInsURL` 检查 .appex、宿主 ID 前缀、扩展点、入口和可执行文件。移除扩展后入口消失。两个进程各读自己的 Info.plist 并核对另一端的 `SMSAppGroupIdentifier`。配置一致时各自请求系统容器，不用偏好设置推断扩展、权限或开关。
+- 主 App 是唯一写入者。草稿保存在 Application Support 的 `SMSFilter/rules.json`，完整数据保护。共享目录为组容器内的 `<扩展 Bundle ID>/rules.json`，首次解锁后可读。两个目录均排除系统备份。测量历史和各中断日志不参与共享。主端写前核对本机原始字节，拒绝覆盖损坏、不支持或同安装下意外变化的规则。先撤回旧共享文件，再原子写入和读回草稿，最后原子发布并读回共享副本。撤回与发布间允许短暂放行。发布失败保留本机版本，无法核实结果时提示用户核对并重试。
+- `SMSRules` 版本 1 校验编号、类型、长度和规范化重复项，最多 500 条，每条输入上限 512 个 UTF-8 字节。共享快照绑定组名、扩展 ID 和本次安装包父目录标识。容器无权访问、文件缺失、版本不支持、解析失败、安装范围变化或空列表都放行。覆盖安装后可重新发布原草稿，不自动恢复预设。
+- 按 [Apple 的短信过滤说明](https://developer.apple.com/documentation/identitylookup/sms-and-mms-message-filtering)，只在系统交付陌生发件人的新 SMS/MMS 时读取一次规则。`ILMessageFilterQueryHandling` 回调在内存中调用 `MessageFilter`，只回复一次 allow 或 junk。优先级为发件人白名单、黑名单、关键词、高风险、博彩、营销。反诈提醒豁免预设。扩展只使用已启用的条目，不写共享目录、不延迟到网络、不记录发件人或正文，不接触旧短信或 iMessage。
 
 ### 授权文件夹（FS-01～07、GEN-01/05）
 
@@ -130,6 +135,6 @@
 
 根目录 [project.yml](../project.yml) 是 [XcodeGen 工程定义](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md)。`xcodegen generate --spec project.yml` 生成 `iPhoneCleaner.xcodeproj` 和同名 scheme。主 App 链接本地 CleanerCore，构建设置中的两项相册、通讯录、两项日历用途说明与 `Config/Info.plist` 的有限授权提示开关合入最终 Info.plist。Debug 和 Release 共用 `Config/App.xcconfig`，可选的 `Config/App.local.xcconfig` 在末尾覆盖示例 Bundle ID，重生成工程不丢失。Linux 对照五条原文，拒绝配置或资源覆盖以及仅添加日历、提醒事项旧版访问和完全访问三项用途键。手动验包复核最终五键原文与禁键，逐字节对比 ZIP 内的 Info.plist、隐私清单和可执行文件。
 
-默认只构建主 App，零扩展，不额外消耗 App ID。若将来需要[陌生号码短信过滤](https://developer.apple.com/documentation/identitylookup/sms-and-mms-message-filtering)，另建可选 XcodeGen 规格，单独声明实现 `ILMessageFilterExtension` 的扩展 target、独立 Bundle ID、签名及嵌入依赖。只在选择该规格时构建并嵌入，默认规格不引用扩展。该机制针对未知发件人的 SMS/MMS，不能读取历史短信、清理收件箱或处理 iMessage。
+默认 `project.yml` 只构建主 App。`project-sms.yml` 叠加一个启用扩展安全 API 的 iOS 16 app-extension，依赖本地 CleanerCore，加入宿主的 PlugIns 嵌入阶段。两目标读取同一 xcconfig，扩展在 target 设置中继承主 Bundle ID 并追加 `.SMSFilter`。没有强制 entitlements。签名和共享条件见[安装步骤](../README.md)。
 
-Linux 自动跑包测试。macOS 仅通过获授权的手动工作流生成工程，面向 generic iOS device 编译关闭签名的 Release，使用固定校验和的 XcodeGen 2.49.1，检查并打包 `Payload/iPhoneCleaner.app`，验证 ZIP、Info.plist、可执行文件及无 PlugIns。上传前要求暂存的 `Payload/iPhoneCleaner.app/PrivacyInfo.xcprivacy` 是文件且通过 `plutil -lint`，再在 ZIP 条目中精确匹配该完整路径。Windows 开发的 App 层 PR 合并前需附同一提交的手动 Release 构建和验包链接。未签名 IPA 可供 AltStore Classic、SideStore 或 Sideloadly 在本机重签。也可在 Xcode 选择个人 Team 从源码自签，详见 [安装步骤](../README.md)。密钥与描述文件留在本机。
+push 和 PR 只跑 Linux。除 XCTest 和实际临时文件外，`Scripts/verify-sms.py` 检查工程、配置、离线边界与模拟成品。获授权的手动工作流用 XcodeGen 2.49.1 和 Xcode 26.6 面向 generic iOS device 构建未签名 Release。仅 `include_sms_extension=true` 选择扩展规格。每次使用独立的 DerivedData 和暂存目录。两版均验证五条用途原文、三项禁键、隐私清单、可执行文件、ZIP 完整性及逐文件内容。默认拒绝任何 PlugIns 或扩展，扩展版只接受指定路径的一个短信扩展，并检查 ID、入口、共享配置和禁网络键。合并前须补同一提交的两份实际构建及验包证据。
