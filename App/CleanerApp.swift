@@ -30,6 +30,10 @@ struct CleanerApp: App {
                     .environmentObject(photos)
                     .environmentObject(storage)
             }
+            .sheet(item: Binding(get: { photos.conversion }, set: { _ in photos.closeConversion() })) { session in
+                ConversionView(session: session, close: photos.closeConversion)
+                    .interactiveDismissDisabled()
+            }
             .environmentObject(photos)
             .environmentObject(storage)
             .tint(.teal)

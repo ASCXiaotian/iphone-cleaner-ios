@@ -27,7 +27,7 @@ public struct ConversionReview {
 
     public enum Feature: Hashable { case hdr, dolbyVision, slowMotion, cinematic }
     public enum Frame: CaseIterable { case first, middle, last }
-    public enum Media {
+    public enum Media: Equatable {
         case livePhoto, still
         /// 必须从实际视频轨读取。轨道或音频状态无法核实时传 nil。
         case video(duration: TimeInterval, hasAudio: Bool)
@@ -57,10 +57,11 @@ public struct ConversionReview {
     private var phase = Phase.exporting
     private var state = OriginalState.retained
     private var copyState = CopyState.notWritten
+    private var verifiedMedia: Media?
     private let original: Identity
     private let media: Media
     private let bytes: Int64
-    private let expected: Geometry
+    private var expected: Geometry
     private let scope: String
     public let warning: String?
     /// 入库须沿用本次预检的选项，策略变化时重新预检。
@@ -134,7 +135,7 @@ public struct ConversionReview {
     }
 
     /// 第 2–3 步。导出中断或文件不可读传 nil。失败消耗当前步骤，不允许沿用旧证据重试。
-    public mutating func checkExport(_ file: Export?) throws {
+    public mutating func checkExport(_ file: Export?, videoGeometry: Geometry? = nil) throws {
         guard case .exporting = takeStep() else { throw Failure.wrongStep }
         switch (media, file) {
         case let (.video, .video(playable, track, size, decoded)):
@@ -142,6 +143,13 @@ public struct ConversionReview {
                   decoded == Set(Frame.allCases) else { throw Failure.invalidExport }
             // 正整数节省量 >= ceil(bytes / 10)，即严格大于 floor((bytes - 1) / 10)。
             guard size < bytes, bytes - size > (bytes - 1) / 10 else { throw Failure.insufficientSavings }
+            // 系统预设可能缩放。先锁定实际导出尺寸和方向，移动入库后不能再依赖临时文件。
+            if let shape = videoGeometry {
+                guard shape.width > 0, shape.height > 0,
+                      !shape.width.multipliedReportingOverflow(by: shape.height).overflow
+                else { throw Failure.invalidExport }
+                expected = shape
+            }
         case let (.livePhoto, .still(decodable, geometry)):
             guard decodable, geometry == expected else { throw Failure.invalidExport }
         default:
@@ -184,6 +192,7 @@ public struct ConversionReview {
         default: throw Failure.invalidCopy
         }
         copyState = .verified
+        verifiedMedia = type
         phase = .awaitingConfirmation(reloaded)
     }
 
@@ -195,6 +204,23 @@ public struct ConversionReview {
         else { throw Failure.notConfirmed }
         phase = .removalSubmitted
         state = .unknown
+    }
+
+    /// 将普通删除复核和转换复核绑定到同一份单条、不可变的原件计划。
+    public mutating func removeOriginal(gate: inout PhotoCommit, current: DeletionReview,
+                                        visible: Set<String>, original: Identity, copy: Identity,
+                                        decoded: (media: Media, geometry: Geometry),
+                                        writable: Bool, perform: () -> Void) throws {
+        guard decoded.media == verifiedMedia, decoded.geometry == expected else { throw Failure.invalidCopy }
+        guard current.candidates.count == 1, let item = current.candidates.first,
+              item.id == original.id, item.version == original.version, item.location == .local,
+              item.sizeBytes == UInt64(bytes), visible.contains(copy.id)
+        else { throw Failure.notConfirmed }
+        try gate.submit(current: current, visibleIDs: visible, writable: writable, targetIDs: [original.id]) {
+            try submitRemoval(confirmed: true, currentOriginal: original, currentCopy: copy,
+                              authorizationRevision: current.authorizationRevision)
+            perform()
+        }
     }
 
     /// 第 7 步。只有提交后才采信系统回执。未收到回执不能推断原件仍在或已经移入。

@@ -6,8 +6,18 @@ import plistlib
 import re
 import sys
 
-USAGE = "NSPhotoLibraryUsageDescription"
-KEY = "INFOPLIST_KEY_" + USAGE
+# V0.2 PRD §10. The Payload check must work without PyYAML or a generated project.
+USAGES = {
+    "NSPhotoLibraryUsageDescription": (
+        "用于查找截图、录屏、大视频、相似照片，以及可能模糊或过暗的照片，并把你确认过的项目移入「最近删除」。"
+        "压缩或导出静态图时，会把新文件写回你的相册。不会上传照片。"
+    ),
+    "NSPhotoLibraryAddUsageDescription": "用于把你确认过的压缩视频或静态图保存到相册。不会上传照片。",
+}
+PREFIX = "INFOPLIST_KEY_"
+CONFIGS = ("Debug", "Release")
+PLIST_SETTINGS = {"GENERATE_INFOPLIST_FILE", "INFOPLIST_FILE"} | {PREFIX + key for key in USAGES}
+LIMITED_ALERT = "PHPhotoLibraryPreventAutomaticLimitedAccessAlert"
 BRIDGE = "App/PhotoBridge.m"
 
 # Match literal KVC calls, including split lines, without banning ordinary fileSize properties.
@@ -58,38 +68,106 @@ def test_size_kvc():
           f"{len(negatives)} negatives passed (missing, duplicate, relocated, ObjC, Swift, write)")
 
 
-def require_usage(value):
-    if not isinstance(value, str) or not value.strip() or "$(" in value:
-        raise ValueError(f"missing or empty {USAGE}")
+def require_usages(values, source, prefix=""):
+    for usage, expected in USAGES.items():
+        key = prefix + usage
+        value = values.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{source}: missing or empty {key}")
+        if value != expected:
+            raise ValueError(f"{source}: {key} does not match V0.2 PRD §10")
+
+
+def check_plist(info, *, payload):
+    if payload:
+        require_usages(info, "Payload")
+    else:
+        # The source plist must not shadow the generated INFOPLIST_KEY_* settings.
+        for usage in USAGES:
+            if usage in info:
+                raise ValueError(f"unexpected source plist override for {usage}")
+    if info.get(LIMITED_ALERT) is not True:
+        raise ValueError(f"expected {LIMITED_ALERT} to be true")
+
+
+def settings_for_config(settings, name):
+    # XcodeGen also matches selectors such as "debug" and "rel" to Debug and Release.
+    effective = settings.get("base", settings).copy()
+    for selector, overrides in settings.get("configs", {}).items():
+        if selector.casefold() in name.casefold():
+            effective.update(settings_for_config(overrides, name))
+    return effective
 
 
 def check_target(target):
     settings = target["settings"]
-    base = settings["base"]
-    require_usage(base.get(KEY))
+    require_usages(settings["base"], "base", PREFIX)
     if target["type"] != "application" or target["platform"] != "iOS":
         raise ValueError("expected iOS application")
-    for name in ("Debug", "Release"):
-        effective = {**base, **settings.get("configs", {}).get(name, {})}
-        require_usage(effective.get(KEY))
-        if effective["GENERATE_INFOPLIST_FILE"] not in (True, "YES"):
-            raise ValueError("generated Info.plist disabled")
+    for name in CONFIGS:
+        effective = settings_for_config(settings, name)
+        require_usages(effective, name, PREFIX)
+        for key in effective:
+            if "[" in key and key.partition("[")[0] in PLIST_SETTINGS:
+                raise ValueError(f"{name}: unexpected conditional override for {key}")
+        generate = effective.get("GENERATE_INFOPLIST_FILE")
+        if generate is not True and generate != "YES":
+            raise ValueError(f"{name}: generated Info.plist disabled")
         with Path(effective["INFOPLIST_FILE"]).open("rb") as source:
-            info = plistlib.load(source)
-            if USAGE in info or info.get("PHPhotoLibraryPreventAutomaticLimitedAccessAlert") is not True:
-                raise ValueError("unexpected plist override or missing limited access flag")
+            check_plist(plistlib.load(source), payload=False)
         if not Path(effective["SWIFT_OBJC_BRIDGING_HEADER"]).is_file():
             raise ValueError("missing Photos bridge")
+
+
+def expect_rejection(app, key):
+    try:
+        check_target(app)
+    except ValueError as error:
+        if key not in str(error):
+            raise
+        return
+    raise RuntimeError(f"invalid {key} accepted")
+
+
+def test_usages(app):
+    negatives = 0
+    for usage in USAGES:
+        key = PREFIX + usage
+        for config in (None, *CONFIGS):
+            for value in (None, "", " \t\n　", False, 0, "$(UNDEFINED)", "${UNDEFINED}", "wrong description"):
+                bad = copy.deepcopy(app)
+                settings = bad["settings"]
+                if config:
+                    settings["configs"] = {config: {key: value}}
+                elif value is None:
+                    del settings["base"][key]
+                else:
+                    settings["base"][key] = value
+                expect_rejection(bad, key)
+                negatives += 1
+        for selector in ("debug", "rel"):
+            bad = copy.deepcopy(app)
+            bad["settings"]["configs"] = {selector: {"base": {key: ""}}}
+            expect_rejection(bad, key)
+            negatives += 1
+    for key in PLIST_SETTINGS:
+        bad = copy.deepcopy(app)
+        bad["settings"]["base"][key + "[sdk=iphoneos*]"] = ""
+        expect_rejection(bad, key)
+        negatives += 1
+    print(f"iPhoneCleaner Debug + Release: {', '.join(PREFIX + key for key in USAGES)} "
+          f"nonempty and match V0.2 PRD §10. {negatives} negatives passed "
+          "(missing, empty, whitespace, type, placeholder, wrong text, configuration and SDK overrides)")
 
 
 if len(sys.argv) == 2:
     with Path(sys.argv[1]).open("rb") as payload:
         plist = plistlib.load(payload)
-    require_usage(plist.get(USAGE))
-    if plist.get("PHPhotoLibraryPreventAutomaticLimitedAccessAlert") is not True:
-        raise ValueError("limited access flag missing from Payload")
+    check_plist(plist, payload=True)
+    for key in USAGES:
+        print(f"Payload Info.plist {key} = {plist[key]}")
     print("Payload Info.plist PhotoKit checks passed")
-else:
+elif len(sys.argv) == 1:
     import yaml
 
     spec = yaml.safe_load(Path("project.yml").read_text(encoding="utf-8"))
@@ -97,19 +175,6 @@ else:
     check_target(app)
     check_size_kvc(repository_sources())
     test_size_kvc()
-    for value in (None, "", " \t\n　", False, 0, "$(UNDEFINED)"):
-        for config in (None, "Release"):
-            bad = copy.deepcopy(app)
-            settings = bad["settings"]
-            if config:
-                settings.setdefault("configs", {})[config] = {KEY: value}
-            elif value is None:
-                del settings["base"][KEY]
-            else:
-                settings["base"][KEY] = value
-            try:
-                check_target(bad)
-            except ValueError:
-                continue
-            raise RuntimeError("invalid usage string accepted")
-    print(f"iPhoneCleaner Debug + Release {KEY} nonempty; missing, empty, whitespace and override negatives passed")
+    test_usages(app)
+else:
+    sys.exit("usage: verify-photos.py [Payload/iPhoneCleaner.app/Info.plist]")

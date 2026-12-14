@@ -102,9 +102,9 @@ actor MeasurementService {
     }
 
     func preparePhoto(_ id: UUID, source: MeasurementSource, estimate: PhotoEstimate,
-                      targets: [String], in history: SpaceHistory) throws -> SpaceHistory {
+                      targets: [String], in history: SpaceHistory, before: SpaceSnapshot? = nil) throws -> SpaceHistory {
         var draft = history
-        try draft.preparePhoto(id: id, source: source, estimate: estimate, targets: targets, before: read())
+        try draft.preparePhoto(id: id, source: source, estimate: estimate, targets: targets, before: before ?? read())
         try storage.save(draft, replacing: history)
         expectedFile = true
         return draft

@@ -4,7 +4,7 @@ import XCTest
 
 final class PhotoQualityTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
-    private let lists: [DeletionReview.ListKind] = [.screenRecordings, .blurryPhotos, .darkPhotos]
+    private let lists: [DeletionReview.ListKind] = [.screenRecordings, .blurryPhotos, .darkPhotos, .livePhotos]
 
     private func item(_ id: String, _ date: Date? = nil, kind: MediaItem.Kind = .photo,
                       source: MediaItem.Source = .sharedLibrary, writable: Bool = true,
@@ -97,6 +97,23 @@ final class PhotoQualityTests: XCTestCase {
                         item("0", kind: kind, version: "")] {
                 XCTAssertThrowsError(try review([bad], ["0"]))
             }
+        }
+    }
+
+    func test_P0_PH_09_livePhotoReviewBindsWholeAssetAndPairedVideoVersion() throws {
+        func review(_ version: String) throws -> DeletionReview {
+            let live = item("live", version: version, bytes: 500_000_000)
+            return try DeletionReview(list: .livePhotos, items: [live], selectedIDs: ["live"],
+                                      referenceDate: now, authorizationRevision: "limited")
+        }
+        let original = try review("photo:1|paired:1")
+        XCTAssertEqual(original.listKind, .livePhotos)
+        XCTAssertEqual(original.summary.selectedCount, 1)
+        XCTAssertEqual(original.summary.knownBytes, 500_000_000)
+        XCTAssertTrue(original.summary.needsBatchConfirmation)
+        XCTAssertNoThrow(try review("photo:1|paired:1").validate(confirmedReview: original))
+        XCTAssertThrowsError(try review("photo:1|paired:2").validate(confirmedReview: original)) {
+            XCTAssertEqual($0 as? DeletionReview.Rejection, .changedSinceConfirmation)
         }
     }
 

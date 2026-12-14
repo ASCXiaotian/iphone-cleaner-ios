@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: PL-01/03 检查主 App 用途键及负例
+      - name: PL-01/03 检查 Debug 和 Release 的相册读写、写入用途说明及负例
         run: /usr/bin/python3 Scripts/verify-photos.py
 
   test:

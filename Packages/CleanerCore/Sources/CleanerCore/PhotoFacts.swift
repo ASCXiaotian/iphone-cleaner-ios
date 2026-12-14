@@ -73,6 +73,8 @@ public enum PhotoNotice {
 }
 
 public struct PhotoEstimate: Equatable, Codable, Sendable {
+    /// 只有经过回读的转换才有此字段。knownBytes 仍为原件，localBytes 在历史中记录净省。
+    public let copyBytes: UInt64?
     public let count: Int
     public let knownBytes: UInt64?
     public let unknownSizeCount: Int
@@ -81,7 +83,8 @@ public struct PhotoEstimate: Equatable, Codable, Sendable {
     public let cloudCount: Int
     public let uncertainCount: Int
 
-    public init(_ items: [MediaItem]) throws {
+    public init(_ items: [MediaItem], subtractingCopy copy: UInt64? = nil) throws {
+        copyBytes = copy
         let sizes = items.compactMap(\.sizeBytes)
         let local = items.filter { $0.location == .local }
         let localSizes = local.compactMap(\.sizeBytes)
@@ -89,13 +92,26 @@ public struct PhotoEstimate: Equatable, Codable, Sendable {
         knownBytes = PhotoFacts.total(sizes)
         if !sizes.isEmpty && knownBytes == nil { throw DeletionReview.Rejection.sizeOverflow }
         unknownSizeCount = count - sizes.count
-        localBytes = PhotoFacts.total(localSizes)
+        if let copy {
+            guard items.count == 1, let original = localSizes.first, original > 0, copy > 0
+            else { throw DeletionReview.Rejection.invalidCandidates }
+            localBytes = original - min(original, copy)
+        } else {
+            localBytes = PhotoFacts.total(localSizes)
+        }
         localCount = local.count
         cloudCount = items.filter { $0.location == .cloud }.count
         uncertainCount = count - localCount - cloudCount
     }
 
-    var validBatch: Bool {
+    func validBatch(for source: MeasurementSource) -> Bool {
+        if let copyBytes {
+            guard source == .livePhotos || source == .videoCompression,
+                  count == 1, localCount == 1, let knownBytes, knownBytes > 0, copyBytes > 0,
+                  localBytes == knownBytes - min(knownBytes, copyBytes) else { return false }
+        } else if source == .videoCompression {
+            return false
+        }
         guard (1...DeletionReview.batchLimit).contains(count),
               [unknownSizeCount, localCount, cloudCount, uncertainCount].allSatisfy({ (0...count).contains($0) })
         else { return false }
