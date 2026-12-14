@@ -29,7 +29,7 @@ protocol ContactStoreAccess {
 }
 
 /// 每次操作重新创建。CNContainer 只有类型、标识和名称，没有逐账户的可写/受管标志。
-/// 只接受已获编辑授权、系统默认新建位置且类型为本机的原始记录。所有服务器账户一律排除。
+/// 只接受系统默认新建位置的本机或 CardDAV 原始记录，不依赖名称猜测服务商。
 struct DeviceContactStore: ContactStoreAccess {
     private let store = CNContactStore()
 
@@ -52,13 +52,19 @@ struct DeviceContactStore: ContactStoreAccess {
         if let failure { throw failure }
     }
 
-    private func localDefault() throws -> String? {
-        let containers = try store.containers(matching: nil)
-        let defaultID: String? = store.defaultContainerIdentifier()
-        guard let id = defaultID, !id.isEmpty else { return nil }
-        let found = containers.filter { $0.identifier == id }
-        guard found.count == 1, found.first?.type == .local else { return nil }
-        return id
+    private func currentDefault() throws -> ContactDefaultContainer? {
+        let containers = try store.containers(matching: nil).map { container in
+            let kind: ContactDefaultContainer.Kind
+            switch container.type {
+            case .local: kind = .local
+            case .cardDAV: kind = .cardDAV
+            case .exchange: kind = .exchange
+            case .unassigned: kind = .unknown
+            @unknown default: kind = .unknown
+            }
+            return (id: container.identifier, kind: kind)
+        }
+        return ContactDefaultContainer(defaultID: store.defaultContainerIdentifier(), containers: containers)
     }
 
     private func visibleIDs(cancellable: Bool) throws -> Set<String> {
@@ -69,8 +75,9 @@ struct DeviceContactStore: ContactStoreAccess {
         return ids
     }
 
-    private func scope(_ permission: ContactPermission, local: String?, ids: Set<String>) -> ContactRead.Authorization {
-        let revision = local.map { "local-" + $0 } ?? "no-local-default"
+    private func scope(_ permission: ContactPermission, account: ContactDefaultContainer?,
+                       ids: Set<String>) -> ContactRead.Authorization {
+        let revision = account?.revision ?? "no-supported-default"
         return permission == .full ? .full(revision: revision) : .limited(revision: revision, visibleIDs: ids)
     }
 
@@ -78,7 +85,7 @@ struct DeviceContactStore: ContactStoreAccess {
         let permission = ContactPermission.current
         guard permission.allowed else { throw ContactMergeError.notAuthorized }
         let token = store.currentHistoryToken
-        let local = try localDefault()
+        let account = try currentDefault()
         var records: [String: ContactSnapshot] = [:]
         var originals: [String: CNMutableContact] = [:]
         // 所有可见 ID 和空卡提示都来自不统一的请求。外部账户只取判断空卡所需的键。
@@ -98,24 +105,24 @@ struct DeviceContactStore: ContactStoreAccess {
             records[id] = ContactSnapshot(card: card, version: "excluded", isUnified: false,
                                           access: .unknown, canPreserveAllFields: false)
         }
-        if let local, let token, !token.isEmpty {
-            try enumerate(keys: ContactCodec.keys, container: local, cancellable: cancellable) { c in
+        if let account, let token, !token.isEmpty {
+            try enumerate(keys: ContactCodec.keys, container: account.id, cancellable: cancellable) { c in
                 try autoreleasepool {
                     let id = c.identifier
                     guard records[id]?.access == .unknown, let copy = c.mutableCopy() as? CNMutableContact
                     else { throw ContactMergeError.changed }
-                    let card = try ContactCodec.project(copy, id: id, container: local)
+                    let card = try ContactCodec.project(copy, id: id, container: account.id)
                     let version = try ContactCodec.version(card)
                     records[id] = ContactSnapshot(card: card, version: version, isUnified: false,
-                                                  access: .writable, canPreserveAllFields: true)
+                                                  access: account.access(for: card.containerID), canPreserveAllFields: true)
                     if ids.contains(id) { originals[id] = copy }
                 }
             }
         }
-        guard ContactPermission.current == permission, try localDefault() == local,
+        guard ContactPermission.current == permission, try currentDefault() == account,
               try visibleIDs(cancellable: cancellable) == Set(records.keys), store.currentHistoryToken == token
         else { throw ContactMergeError.changed }
-        let auth = scope(permission, local: local, ids: Set(records.keys))
+        let auth = scope(permission, account: account, ids: Set(records.keys))
         let read = ContactRead(sequence: sequence, authorization: auth,
                                records: records.values.sorted { $0.card.id < $1.card.id }, databaseVersion: token ?? Data())
         return ContactFetch(read: read, originals: originals)
@@ -124,12 +131,13 @@ struct DeviceContactStore: ContactStoreAccess {
     /// 完成文件协调和日志落盘后，再核对授权集合、容器和全库变更令牌。公开 API 不提供原子比较并写入。
     func checkScope(_ read: ContactRead, target: ContactCard) throws {
         let permission = ContactPermission.current
-        guard permission.allowed, !read.databaseVersion.isEmpty, let local = try localDefault(),
-              target.containerID == local else { throw ContactMergeError.notWritable }
+        guard permission.allowed, !read.databaseVersion.isEmpty, let account = try currentDefault(),
+              target.containerID == account.id else { throw ContactMergeError.notWritable }
         let visible = try visibleIDs(cancellable: true)
         guard visible == Set(read.records.map(\.card.id)), visible.contains(target.id),
-              scope(permission, local: local, ids: visible) == read.authorization,
-              permission == ContactPermission.current, store.currentHistoryToken == read.databaseVersion
+              scope(permission, account: account, ids: visible) == read.authorization,
+              permission == ContactPermission.current, try currentDefault() == account,
+              store.currentHistoryToken == read.databaseVersion
         else { throw ContactMergeError.changed }
     }
 

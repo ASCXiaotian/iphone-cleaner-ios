@@ -33,8 +33,13 @@ public struct ToolLedger: Codable, Equatable, Sendable {
         public let date: Date
         public let items: [ToolReference]
         public fileprivate(set) var states: [ToolState]
+        /// 旧日志和尚未完成首次双文件核验的批次没有摘要，仍可逐项人工核对。
+        public fileprivate(set) var calendarDigest: Data?
 
         fileprivate func validate(_ kind: ToolKind) throws {
+            if let calendarDigest {
+                guard kind == .calendar, calendarDigest.count == 32 else { throw SpaceHistory.Failure.invalidArchive }
+            }
             guard (1...DeletionReview.batchLimit).contains(items.count), items.count == states.count,
                   kind == .calendar || items.count == 1,
                   try Set(items.map { try $0.validate(in: kind) }).count == items.count
@@ -64,6 +69,14 @@ public struct ToolLedger: Codable, Equatable, Sendable {
     public mutating func begin(id: UUID, items: [ToolReference], at date: Date) throws {
         guard pending == nil, !records.contains(where: { $0.id == id }) else { throw SpaceHistory.Failure.alreadyStarted }
         let batch = Batch(id: id, date: date, items: items, states: Array(repeating: .pending, count: items.count))
+        try batch.validate(kind)
+        pending = batch
+    }
+
+    public mutating func bindCalendarFiles(id: UUID, digest: Data) throws {
+        guard kind == .calendar, var batch = pending, batch.id == id, batch.calendarDigest == nil,
+              batch.states.allSatisfy({ $0 == .pending }) else { throw SpaceHistory.Failure.staleMeasurement }
+        batch.calendarDigest = digest
         try batch.validate(kind)
         pending = batch
     }

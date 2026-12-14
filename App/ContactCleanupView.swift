@@ -92,15 +92,15 @@ struct ContactCleanupView: View {
                 Text("保留了 \(model.selected.count) 项勾选，旧内容已隐藏。重新扫描会清空勾选。")
             }
         } footer: {
-            Text("仅合并系统默认的本机通讯录中的原始记录。系统未提供逐账户的可写和受管状态，排除 iCloud、CardDAV、Exchange、企业目录及其他无法核实的记录。系统仍可能拒绝写入。")
+            Text("仅合并系统默认账户内的原始联系人，支持本机和 CardDAV（包括 iCloud）。不跨账户，跳过 Exchange、已知只读或受管及无法确认来源的记录。默认账户不保证可写，系统或服务器仍可能拒绝修改。")
         }
     }
 
     private func duplicates(_ catalog: ContactCatalog) -> some View {
         Section {
             if catalog.groups.isEmpty {
-                Text(catalog.read.records.contains(where: { $0.access == .writable })
-                     ? "可核实范围内没有重复联系人。" : "没有可核实的默认本机联系人。")
+                Text(catalog.read.records.contains(where: { $0.access.canAttemptWrite })
+                     ? "可核实范围内没有重复联系人。" : "默认账户中没有可核实的本机或 CardDAV 联系人。")
             } else {
                 Text("同组电话或邮箱相同，可能属于不同人。请勾选一组里的参与人，最多 500 人。")
                 ForEach(catalog.groups.indices, id: \.self) { index in

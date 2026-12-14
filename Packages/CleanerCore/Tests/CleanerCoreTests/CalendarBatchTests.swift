@@ -68,6 +68,13 @@ final class CalendarBatchTests: XCTestCase {
             return data
         }
 
+        func recordVerifiedFiles(_ snapshot: CalendarSnapshot, batchID: UUID) throws {
+            XCTAssertEqual(batchID, loggedBatch)
+            XCTAssertEqual(snapshot.json, snapshots[.json])
+            XCTAssertEqual(snapshot.ics, snapshots[.ics])
+            try step("bind")
+        }
+
         func stage(_ removal: CalendarReview.Removal) throws {
             XCTAssertTrue(current.removals.contains(removal))
             pending.append(removal.id)
@@ -119,7 +126,7 @@ final class CalendarBatchTests: XCTestCase {
     }
 
     func test_P0_CA_01_eitherExportOrReadFailureStopsWithoutRetry() throws {
-        for step in ["write json", "write ics", "read json", "read ics"] {
+        for step in ["write json", "write ics", "read json", "read ics", "bind"] {
             let store = Store(try F.review([F.event("a")]))
             store.failAt = step
             let result = try run(store)
@@ -195,7 +202,7 @@ final class CalendarBatchTests: XCTestCase {
         XCTAssertEqual(report.afterReset, ["a": .absent, "b": .absent])
         XCTAssertEqual(report.states, [.completed, .completed])
         XCTAssertEqual(store.calls, ["reset", "reload", "intent", "write json", "write ics", "read json",
-                                     "read ics", "reload", "stage a", "stage b", "read json", "read ics",
+                                     "read ics", "bind", "reload", "stage a", "stage b", "read json", "read ics",
                                      "validate", "commit", "reset",
                                      "refetch a", "refetch b", "result"])
         XCTAssertThrowsError(try batch.run(in: store) { false }) {

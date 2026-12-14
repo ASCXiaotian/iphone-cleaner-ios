@@ -10,6 +10,8 @@ public protocol CalendarBatchStore: AnyObject {
     func recordIntent(batchID: UUID, removals: [CalendarReview.Removal], affectedIDs: [String]) throws
     func write(_ data: Data, format: CalendarSnapshot.Format, batchID: UUID) throws
     func readBack(_ format: CalendarSnapshot.Format, batchID: UUID) throws -> Data
+    /// 仅当两个实际文件都通过首轮核验，才可将对应的内容摘要绑定到待处理日志。
+    func recordVerifiedFiles(_ snapshot: CalendarSnapshot, batchID: UUID) throws
     /// 只暂存对应实例与范围，禁止在这里提交。
     func stage(_ removal: CalendarReview.Removal) throws
     /// 用无暂存的读取视图再次核对，不能把本批的暂存当成系统变化。
@@ -102,6 +104,8 @@ public final class CalendarBatch {
             try checkActive()
             try store.write(snapshot.ics, format: .ics, batchID: id)
             try verifyFiles(snapshot)
+            try checkActive()
+            try store.recordVerifiedFiles(snapshot, batchID: id)
             try revalidate()
             for removal in review.removals {
                 try checkActive()

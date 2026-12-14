@@ -79,8 +79,34 @@ public struct ContactCard: Equatable, Sendable {
     }
 }
 
+/// 系统默认新建位置决定候选范围。仅凭 CardDAV 不能识别服务商，也不能保证服务器接受写入。
+public struct ContactDefaultContainer: Equatable, Sendable {
+    public enum Kind: String, Sendable { case local, cardDAV, exchange, unknown }
+    public let id: String
+    public let kind: Kind
+    public var revision: String { kind.rawValue + "-" + id }
+
+    public init?(defaultID: String?, containers: [(id: String, kind: Kind)]) {
+        guard let defaultID, !defaultID.isEmpty,
+              defaultID == defaultID.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        let matches = containers.filter { $0.id == defaultID }
+        guard matches.count == 1, let match = matches.first,
+              match.kind == .local || match.kind == .cardDAV else { return nil }
+        id = defaultID
+        kind = match.kind
+    }
+
+    public func access(for containerID: String) -> ContactSnapshot.Access {
+        containerID == id ? .eligibleDefault : .unknown
+    }
+}
+
 public struct ContactSnapshot: Equatable, Sendable {
-    public enum Access: Sendable { case writable, readOnly, managed, unknown }
+    public enum Access: Sendable {
+        case writable, eligibleDefault, readOnly, managed, unknown
+
+        public var canAttemptWrite: Bool { self == .writable || self == .eligibleDefault }
+    }
 
     public let card: ContactCard
     public let version: String
@@ -98,7 +124,7 @@ public struct ContactSnapshot: Equatable, Sendable {
     }
 
     public var projection: ContactRecord {
-        ContactRecord(id: card.id, containerID: card.containerID, isReadOnly: access != .writable || isUnified,
+        ContactRecord(id: card.id, containerID: card.containerID, isReadOnly: !access.canAttemptWrite || isUnified,
                       name: card.name, phones: card.values.filter { $0.kind == .phone }.map(\.value),
                       emails: card.values.filter { $0.kind == .email }.map(\.value),
                       organization: card.fields[.organization] ?? "")
@@ -157,7 +183,7 @@ public struct ContactRead: Sendable {
         for record in selected {
             try validateIDs([record.version])
             guard !record.isUnified else { throw ContactMergeError.notOriginal }
-            guard record.access == .writable, record.card.containerID == first.card.containerID
+            guard record.access.canAttemptWrite, record.card.containerID == first.card.containerID
             else { throw ContactMergeError.notWritable }
         }
         return selected

@@ -10,6 +10,27 @@ enum ToolItem: Sendable {
     case event(id: String, calendar: String)
 }
 
+/// 仅在用户选择原备份并核验两份文件后用于本次显示，不持久化。
+struct CalendarCheckRow: Sendable {
+    let number: Int
+    let title: String
+    let start: Date
+    let occurrence: Date?
+    let timeZoneID: String
+    let allDay: Bool
+
+    init(_ entry: CalendarSnapshot.Archive.Entry) {
+        let event = entry.event
+        number = entry.number
+        let value = event.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        title = value.isEmpty ? "无标题" : FolderPath.display(String(value.prefix(20))) + (value.count > 20 ? "…" : "")
+        start = event.start
+        occurrence = event.originalOccurrence
+        timeZoneID = event.timeZoneID
+        allDay = event.allDay
+    }
+}
+
 /// 写入和核对都经过同一进程锁。进程退出即失去执行权，日志自身不授予续跑权限。
 final class ToolJournal: Sendable {
     private final class Owners: @unchecked Sendable {
@@ -59,6 +80,11 @@ final class ToolJournal: Sendable {
         try storage.files.store(JSONEncoder().encode(ledger), at: url(ledger.kind), sensitive: true)
     }
 
+    private func token(_ value: String, batch: UUID) throws -> Data {
+        guard !value.isEmpty else { throw SpaceHistory.Failure.invalidArchive }
+        return digest(Data((batch.uuidString + value).utf8))
+    }
+
     func begin(id: UUID, items: [ToolItem]) throws {
         let kind: ToolKind
         switch items.first {
@@ -66,10 +92,7 @@ final class ToolJournal: Sendable {
         case .event: kind = .calendar
         case nil: throw SpaceHistory.Failure.invalidArchive
         }
-        func token(_ value: String) throws -> Data {
-            guard !value.isEmpty else { throw SpaceHistory.Failure.invalidArchive }
-            return digest(Data((id.uuidString + value).utf8))
-        }
+        func token(_ value: String) throws -> Data { try self.token(value, batch: id) }
         let refs: [ToolReference] = try items.map { item in
             switch item {
             case .contact(let target, let sources, let fields, let backupID, let number):
@@ -92,6 +115,41 @@ final class ToolJournal: Sendable {
     private func owned(_ id: UUID) throws -> ToolLedger {
         guard let lease = Self.owners.active[id], lease.owner == owner else { throw HistoryProblem.changed }
         return try read(lease.kind)
+    }
+
+    private func fileDigest(json: Data, ics: Data) -> Data {
+        digest(digest(json) + digest(ics))
+    }
+
+    func bindCalendarFiles(id: UUID, snapshot: CalendarSnapshot) throws {
+        let fingerprint = fileDigest(json: snapshot.json, ics: snapshot.ics)
+        try Self.owners.lock.withLock {
+            var ledger = try owned(id)
+            try ledger.bindCalendarFiles(id: id, digest: fingerprint)
+            try save(ledger)
+        }
+    }
+
+    /// 恢复只读用户重新选择的备份，不能从当前日历查询推断当时顺序或重建删除操作。
+    func calendarRows(for batch: ToolLedger.Batch, directory: BackupDirectory) throws -> [CalendarCheckRow] {
+        func checkBatch() throws {
+            try Task.checkCancellation()
+            guard !Self.isActive(batch.id), try snapshot(.calendar).pending == batch else { throw HistoryProblem.changed }
+        }
+        try checkBatch()
+        guard let expected = batch.calendarDigest else { throw HistoryProblem.missing }
+        let json = try directory.read(CalendarSnapshot.fileName(batchID: batch.id, format: .json))
+        let ics = try directory.read(CalendarSnapshot.fileName(batchID: batch.id, format: .ics))
+        guard fileDigest(json: json, ics: ics) == expected else { throw HistoryProblem.changed }
+        let archive = try JSONDecoder().decode(CalendarSnapshot.Archive.self, from: json)
+        guard archive.batchID == batch.id, archive.entries.count == batch.items.count else { throw HistoryProblem.changed }
+        for (index, entry) in archive.entries.enumerated() {
+            let reference = try ToolReference.thisEvent(id: token(entry.event.id, batch: batch.id),
+                                                       calendar: token(entry.event.calendarID, batch: batch.id))
+            guard entry.number == index + 1, reference == batch.items[index] else { throw HistoryProblem.changed }
+        }
+        try checkBatch()
+        return archive.entries.map(CalendarCheckRow.init)
     }
 
     func update(id: UUID, states: [ToolState]) throws {

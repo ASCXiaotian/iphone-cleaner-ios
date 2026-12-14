@@ -9,7 +9,7 @@ struct CalendarConfirmation: Identifiable, Sendable {
     let directory: BackupDirectory
 
     func name(_ format: CalendarSnapshot.Format) -> String {
-        "Calendar-\(id.uuidString)" + (format == .json ? ".json" : ".ics")
+        CalendarSnapshot.fileName(batchID: id, format: format)
     }
 }
 
@@ -141,6 +141,12 @@ private final class CalendarStore: CalendarBatchStore {
         guard batchID == page.id else { throw CalendarStoreError.backup }
         do { return try page.directory.read(page.name(format)) }
         catch { try Task.checkCancellation(); throw CalendarStoreError.backup }
+    }
+
+    func recordVerifiedFiles(_ snapshot: CalendarSnapshot, batchID: UUID) throws {
+        guard batchID == page.id else { throw CalendarStoreError.journal }
+        do { try journal.bindCalendarFiles(id: batchID, snapshot: snapshot) }
+        catch { throw CalendarStoreError.journal }
     }
 
     func stage(_ removal: CalendarReview.Removal) throws {

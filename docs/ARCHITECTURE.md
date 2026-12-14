@@ -1,6 +1,6 @@
 # Phase 1 架构
 
-原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.3 Slice 2 在「更多工具」依次提供授权文件夹、通讯录清理、过期日程清理。默认零扩展，无短信入口。启动及进入总览不请求任何数据访问权。
+原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.3 Slice 2 在「更多工具」依次提供授权文件夹、通讯录、日历。默认零扩展，无短信入口。启动及进入总览不请求任何数据访问权。
 
 总览按顺序保留截图、大视频、相似照片、清理向导四个入口（N-01）。相册按截图、录屏、大视频、相似照片、模糊与过暗照片、Live Photo 瘦身排列。压缩仅在录屏和大视频行内提供。
 
@@ -46,7 +46,7 @@
 
 - **空间**。相册已知原件总量、本机预计释放以及实测可用量变化分开展示。仅本机且大小已知的原件计入本机估算。
 - **媒体**。`MediaGrouping` 拒绝无效或重复 ID。优先按同类型、同一完整内容摘要分组，跳过空白和首尾带空白的摘要。剩余照片按 ID 排序，对 64 位感知哈希逐组比较，仅加入与每个成员汉明距离均不超过 4 的首个组。单项不成组，同一项不会跨组。阈值是样例规则，最坏二次复杂度，仅供小批量预览。优先收藏，再优先确有编辑的照片（`isEdited`）。已编辑的按 `editDate` 从新到旧，未编辑的忽略该时间。再按拍摄时间 `creationDate` 从新到旧，两类时间均为已知优先、同为缺失时比较下一项，最后按稳定 ID 升序。像素数只作为快照属性。相似不证明重复，摘要也须由适配器确保算法和资源范围一致。
-- **联系人**。`ContactMatching` 仅去除空格、括号和连字符，保留前导加号，要求完整的 7 至 15 位 ASCII 数字，不推断国家码，不按姓名、尾号或空号码匹配。同号只产生候选，多个号码不传递合并。整组须为同一非空容器的可写记录，跨容器、只读或容器不明时不产生该候选。展示值先去首尾空白再取并集，姓名和单位冲突并列呈现，`records` 保留完整输入原值。共用电话仍须人工判断。
+- **联系人**。`ContactMatching` 仅去除空格、括号和连字符，保留前导加号，要求完整的 7 至 15 位 ASCII 数字，不推断国家码，不按姓名、尾号或空号码匹配。同号只产生候选，多个号码不传递合并。整组须为同一非空容器内允许尝试更新的原始记录，跨容器、已知只读或受管、容器不明时不产生该候选。展示值先去首尾空白再取并集，姓名和单位冲突并列呈现，`records` 保留完整输入原值。共用电话仍须人工判断。
 
 ### 批量删除复核（GEN-01/02/03/06、PH-07/08）
 
@@ -86,7 +86,7 @@
 
 ### 通讯录（CT-01～07）
 
-1. 只在用户主动请求时访问 Contacts。iOS 18 起区分有限访问。以 `unifyResults = false` 枚举可见原始 ID 和空卡，只有默认新建容器且类型为本机、可读到变更令牌的记录参与合并。[CNContainer](https://developer.apple.com/documentation/contacts/cncontainer) 不提供可靠的逐账户受管或可写标志。故不按名称猜测，不启用 iCloud、CardDAV、Exchange、目录或未知来源的合并。系统仍可能因设备策略拒绝目标更新。无法确认的空卡只提示自行核对。
+1. 只在用户主动请求时访问 Contacts。iOS 18 起区分有限访问。以 `unifyResults = false` 枚举可见原始 ID 和空卡。用[系统默认新建容器的标识](https://developer.apple.com/documentation/contacts/cncontactstore/defaultcontaineridentifier())唯一匹配实际容器，类型限本机或 [CardDAV](https://developer.apple.com/documentation/contacts/cncontainertype/carddav)，后者包括 iCloud 等服务。必须能读到变更令牌。默认标识或类型、可见集合、权限、版本变化都会使旧计划失效。不按名称猜测账户，排除非默认、Exchange、目录、未知来源及已知只读或受管记录。[CNContainer](https://developer.apple.com/documentation/contacts/cncontainer) 不提供可靠的逐账户受管或可写标志。成为候选不保证可写，系统或服务器仍可能拒绝目标更新。确认页提示 iCloud 同步和延迟，回执不明不重试。空卡只提示自行核对。
 2. 用户选参与人后，按白名单字段构造脱离数据库的副本。仅在副本上检查 [vCard 所需键](https://developer.apple.com/documentation/contacts/cncontactvcardserialization/descriptorforrequiredkeys())，不向数据库请求备注键或不透明的序列化描述符。逐张用系统序列化器导出，拒绝含备注的输出。一次性 UID 绑定原卡及序列化字节，顺序不作凭证。回读时逐张解码，复核数量、标识、字段、标签和多值次数。照片、复合字段或自定义标签无法无损往返时不放行。
 3. 备份通过后选择目标，逐项选择保留或写入。`ContactMergeSession` 每次只放行一组，提交前重新核对实际文件、可见集合、容器、版本及重叠分组。仅在最新原始目标的可变副本上更新用户确认的字段，禁止删除联系人。已有电话和邮箱按规范化值去重，来源原标签仍保留。写后以新读取核对目标和全部来源。已包含的对不再建议追加，已核实的冲突选择另以受完整保护的加盐版本摘要对识别。Contacts 无公开的原子版本比较写入，最后复核和提交之间仍有并发变更窗口，回读不可证实时保留待核对。
 
@@ -95,6 +95,8 @@
 1. 用户主动点击后，iOS 16 按事件类型申请访问，iOS 17 起按 [EventKit 授权变更](https://developer.apple.com/documentation/technotes/tn3153-adopting-api-changes-for-eventkit-in-ios-macos-and-watchos) 申请完全访问。仅添加不调用查询和删除。排除不可写、订阅、生日和节假日日历。用设备时区的日历运算倒推四年、90 或 180 天，按结束时刻严格小于截止值筛选，无结束时刻用开始时刻。全天取排他结束日零点，浮动时区按本机解释。实例由日历、项目标识和[原始发生时间](https://developer.apple.com/documentation/eventkit/ekevent/occurrencedate)区分。邀请单列、手选，均零预选。
 2. 确认、二次确认后先落日志，再写 JSON 和单次事件 ICS。逐份按实际文件字节核验。ICS 使用新 UID、UTC 或浮动时间或全天日期，转义文本并按 UTF-8 字节折行。重复规则仅存注记，不能无损表示的提醒或时间阻断提交。原生导入只能尽力恢复单次日程，不恢复原标识、系列、参会人。App 不自动导入。
 3. 独占事件库，复核范围、权限、可写性和事件内容后，仅用 `.thisEvent` 逐条暂存。无法证明保全系列例外，禁止选择以后所有实例。暂存前及全部暂存后都从所选目录重新读回并核对两份备份，提交前用独立读库再核对日程，全批只提交一次。失败、取消和成功均 [reset](https://developer.apple.com/documentation/eventkit/ekeventstore/reset()) 后丢弃旧对象并重查。reset 不撤销已提交更改。回执不明、日历不可见或同日历未选实例同时消失时不能据缺失判成功。EventKit 不提供跨库原子比较与提交，仍需真机验证账户同步和例外实例。
+
+4. R-04 沿用确认时按实例标识固定的顺序，序号从 1 开始。两份 `Calendar-<批次号>` 文件中，JSON 的 `entries[].number` 对应每个 VEVENT 的 `X-CLEANER-NUMBER`，批次号对应 `X-CLEANER-BATCH`。首次双文件读回核验通过后，将两份文件各自的 SHA-256 按 JSON、ICS 顺序拼接并再做 SHA-256，只把这个摘要追加到完整保护的待核对日志。持久化失败不暂存。重启后用户可在总览重选原文件夹，重新核对两个文件的摘要、批次号、顺序、逐项实例和日历的加盐摘要，只在内存中显示截短的标题、开始时间和原定时间。不查询日历、不续删。旧日志或尚未绑定摘要的批次保留原序号与状态，只提供手动对照。
 
 ### 短信（仅 CleanerCore）
 - **离线短信**。`MessageFilter` 仅分类调用方传入的一条陌生号码新消息。发件人白名单优先，其次为黑名单、用户关键词和高危、赌博、营销预设。反诈提醒豁免预设。无网络、无内容存档、无系统扩展，主 App 不处理短信。
@@ -126,7 +128,7 @@
 
 ## 工程、签名和裁剪
 
-根目录 [project.yml](../project.yml) 是 [XcodeGen 工程定义](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md)。`xcodegen generate --spec project.yml` 生成 `iPhoneCleaner.xcodeproj` 和同名 scheme。主 App 链接本地 CleanerCore，构建设置中的两项相册、通讯录、两项日历用途说明与 `Config/Info.plist` 的有限授权提示开关合入最终 Info.plist。Debug 和 Release 共用 `Config/App.xcconfig`，可选的 `Config/App.local.xcconfig` 在末尾覆盖示例 Bundle ID，重生成工程不丢失。Linux 对照五条原文，拒绝配置或资源覆盖以及仅添加日历、提醒事项完全访问用途键。手动验包复核最终五键原文与禁键，逐字节对比 ZIP 内的 Info.plist、隐私清单和可执行文件。
+根目录 [project.yml](../project.yml) 是 [XcodeGen 工程定义](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md)。`xcodegen generate --spec project.yml` 生成 `iPhoneCleaner.xcodeproj` 和同名 scheme。主 App 链接本地 CleanerCore，构建设置中的两项相册、通讯录、两项日历用途说明与 `Config/Info.plist` 的有限授权提示开关合入最终 Info.plist。Debug 和 Release 共用 `Config/App.xcconfig`，可选的 `Config/App.local.xcconfig` 在末尾覆盖示例 Bundle ID，重生成工程不丢失。Linux 对照五条原文，拒绝配置或资源覆盖以及仅添加日历、提醒事项旧版访问和完全访问三项用途键。手动验包复核最终五键原文与禁键，逐字节对比 ZIP 内的 Info.plist、隐私清单和可执行文件。
 
 默认只构建主 App，零扩展，不额外消耗 App ID。若将来需要[陌生号码短信过滤](https://developer.apple.com/documentation/identitylookup/sms-and-mms-message-filtering)，另建可选 XcodeGen 规格，单独声明实现 `ILMessageFilterExtension` 的扩展 target、独立 Bundle ID、签名及嵌入依赖。只在选择该规格时构建并嵌入，默认规格不引用扩展。该机制针对未知发件人的 SMS/MMS，不能读取历史短信、清理收件箱或处理 iMessage。
 

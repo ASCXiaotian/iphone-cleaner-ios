@@ -21,6 +21,76 @@ final class ContactWorkflowTests: XCTestCase {
                            records: records, databaseVersion: Data([version]))
     }
 
+    private func accountRead(_ kind: ContactDefaultContainer.Kind, defaultID: String? = "one",
+                             containers: [String] = ["one", "one"], sequence: UInt64 = 1,
+                             restricted: Bool = false, secondAccess: ContactSnapshot.Access? = nil) -> ContactRead {
+        let account = ContactDefaultContainer(defaultID: defaultID, containers: [("one", kind), ("two", kind)])
+        let records = containers.enumerated().map { index, container in
+            let card = ContactCard(id: String(index), containerID: container, fields: [:],
+                                   values: index == 0 ? [phone] : [other, mail])
+            let eligible = account?.access(for: container) ?? .unknown
+            return ContactSnapshot(card: card, version: "v", isUnified: false,
+                                   access: index == 1 ? secondAccess ?? eligible : eligible, canPreserveAllFields: true)
+        }
+        let revision = account?.revision ?? "excluded"
+        let scope: ContactRead.Authorization = restricted
+            ? .limited(revision: revision, visibleIDs: ["0", "1"]) : .full(revision: revision)
+        return ContactRead(sequence: sequence, authorization: scope, records: records, databaseVersion: Data([1]))
+    }
+
+    func test_P0_CT_04_P06_onlySupportedDefaultsProduceCandidates() throws {
+        for kind in [ContactDefaultContainer.Kind.local, .cardDAV] {
+            let allowed = accountRead(kind)
+            XCTAssertEqual(try allowed.candidates().first?.records.map(\.id), ["0", "1"])
+            let chosen = try ContactParticipants(read: allowed, selectedIDs: ["0", "1"], groupIDs: ["0", "1"])
+            for excluded in [accountRead(kind, defaultID: "two"), accountRead(kind, defaultID: nil),
+                             accountRead(kind, containers: ["one", "two"]), accountRead(.exchange),
+                             accountRead(.unknown), accountRead(kind, secondAccess: .readOnly),
+                             accountRead(kind, secondAccess: .managed)] {
+                XCTAssertTrue(try excluded.candidates().isEmpty)
+                XCTAssertThrowsError(try chosen.validate(excluded))
+            }
+            XCTAssertThrowsError(try chosen.validate(accountRead(kind, restricted: true)))
+            XCTAssertThrowsError(try chosen.validate(accountRead(kind == .local ? .cardDAV : .local)))
+        }
+        for id in ["", " one", "missing", "one"] {
+            XCTAssertNil(ContactDefaultContainer(defaultID: id, containers: [("one", .local), ("one", .cardDAV)]))
+        }
+    }
+
+    func test_P0_CT_01_CT_02_CT_07_cardDAVRevalidatesAndPreservesEverySource() throws {
+        let read = accountRead(.cardDAV)
+        let preview = try ContactMergePreview(read: read, selectedIDs: ["0", "1"], targetID: "0")
+        let plan = try preview.plan(choices: [:], decisions: [0: .add(mail)], userSelectedVCF: "sample.vcf")
+        func backedUp() throws -> ContactMergeSession {
+            let session = ContactMergeSession()
+            let cards = try session.beginExport(plan, reloaded: accountRead(.cardDAV, sequence: 2))
+            try session.verifyBackup(savedTo: "sample.vcf", readFrom: "sample.vcf", cards: cards.reversed())
+            return session
+        }
+        for changed in [accountRead(.cardDAV, defaultID: "two", sequence: 3), accountRead(.local, sequence: 3),
+                        accountRead(.cardDAV, sequence: 3, restricted: true)] {
+            let session = try backedUp()
+            XCTAssertThrowsError(try session.submit(confirmed: plan, reloaded: changed, inForeground: true, journaled: true))
+        }
+        let target = ContactSnapshot(card: plan.mergedTarget, version: "v2", isUnified: false,
+                                     access: .eligibleDefault, canPreserveAllFields: true)
+        let after = ContactRead(sequence: 4, authorization: read.authorization, records: [target, read.records[1]])
+        let missing = ContactRead(sequence: 4, authorization: read.authorization, records: [target])
+        for (result, returned, expected) in [
+            (ContactMergeSession.WriteResult.failed, read, ContactMergeSession.Outcome.failed),
+            (.unknown, after, .unknown), (.saved, missing, .savedUnverified), (.saved, after, .verified)
+        ] {
+            let session = try backedUp()
+            let write = try session.submit(confirmed: plan, reloaded: accountRead(.cardDAV, sequence: 3),
+                                           inForeground: true, journaled: true)
+            XCTAssertEqual(write.target.values, [phone, mail])
+            XCTAssertEqual(try session.finish(write, result: result, readBack: returned), expected)
+            XCTAssertThrowsError(try session.finish(write, result: .saved, readBack: after))
+        }
+        XCTAssertTrue(ContactCard.alreadyMerged(after.records.map(\.card), completed: []))
+    }
+
     func test_P0_CT_06_P05_widthPhoneEmailAndMissingAreIndependent() throws {
         let a = card("a", [phone, mail])
         let b = card("b", [other])

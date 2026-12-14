@@ -25,6 +25,7 @@ USAGES = {
 }
 FORBIDDEN = {
     "NSCalendarsWriteOnlyAccessUsageDescription",
+    "NSRemindersUsageDescription",
     "NSRemindersFullAccessUsageDescription",
 }
 PREFIX = "INFOPLIST_KEY_"
@@ -327,6 +328,17 @@ def test_usages(spec):
             for alias in (usage, usage + "~iphone", key):
                 for value in ("", "forbidden"):
                     plist_cases += expect_rejection(check_plist, usage, {**base, alias: value}, payload=payload)
+    # Keep a regression fixture independent of FORBIDDEN. Removing the old
+    # Reminders key must not silently remove the negative tests along with it.
+    legacy = "NSRemindersUsageDescription"
+    conditional = PREFIX + legacy + "[sdk=iphoneos*]"
+    bad = copy.deepcopy(spec)
+    bad.setdefault("settings", {})["configs"] = {"Release": {conditional: "forbidden"}}
+    project_cases += expect_rejection(check_project, legacy, bad)
+    config_cases += expect_rejection(check_xcconfig, legacy, conditional + " = forbidden")
+    for fmt in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+        payload = plistlib.dumps({**info, legacy: "forbidden"}, fmt=fmt)
+        plist_cases += expect_rejection(check_plist, legacy, plistlib.loads(payload), payload=True)
     for payload in (False, True):
         base = USAGES if payload else {}
         for value in (None, False, 1, "YES"):

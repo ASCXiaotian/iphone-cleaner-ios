@@ -3,10 +3,19 @@ import Foundation
 /// 只生成本批的导出内容。适配器分别落盘、关闭并重读后，按原始字节逐份核对。
 public struct CalendarSnapshot {
     public struct Archive: Codable, Equatable {
+        public struct Entry: Codable, Equatable {
+            public let number: Int
+            public let event: CalendarEvent
+        }
         public let batchID: UUID
-        public let events: [CalendarEvent]
+        public let entries: [Entry]
+        public var events: [CalendarEvent] { entries.map(\.event) }
     }
     public enum Format: Sendable { case json, ics }
+    public static func fileName(batchID: UUID, format: Format) -> String {
+        "Calendar-" + batchID.uuidString + (format == .json ? ".json" : ".ics")
+    }
+
     public enum Failure: Error, Equatable {
         case unrepresentableEvent
         case mismatch(Format)
@@ -20,17 +29,22 @@ public struct CalendarSnapshot {
     public init(review: CalendarReview, batchID: UUID) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        archive = Archive(batchID: batchID, events: review.selected)
+        // 确认顺序在 CalendarReview 固定。导出、回执和重启核对共用从 1 开始的编号。
+        archive = Archive(batchID: batchID, entries: review.selected.enumerated().map {
+            Archive.Entry(number: $0.offset + 1, event: $0.element)
+        })
         json = try encoder.encode(archive)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
         let seconds = review.scan.referenceDate.timeIntervalSinceReferenceDate.rounded(.down)
         let stamp = try Self.timestamp(Date(timeIntervalSinceReferenceDate: seconds), calendar: calendar)
         var parts = [try Self.fold(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CleanerCore//Calendar Backup//EN"])]
-        for (index, event) in review.selected.enumerated() {
+        for entry in archive.entries {
+            let event = entry.event
             // 新 UID，重复规则仅作快照注记。导入时不邀请参会人、不重建系列。
             var lines = [
-                "BEGIN:VEVENT", "UID:\(batchID.uuidString)-\(index)@cleaner.invalid", "DTSTAMP:\(stamp)",
+                "BEGIN:VEVENT", "UID:\(batchID.uuidString)-\(entry.number)@cleaner.invalid", "DTSTAMP:\(stamp)",
+                "X-CLEANER-BATCH:\(batchID.uuidString)", "X-CLEANER-NUMBER:\(entry.number)",
                 "X-CLEANER-ID:\(Self.escape(event.id))", "X-CLEANER-VERSION:\(Self.escape(event.version))",
                 "X-CLEANER-CALENDAR:\(Self.escape(event.calendarID))", "X-CLEANER-TIMEZONE:\(event.timeZoneID)",
                 "SUMMARY:\(Self.escape(event.title))"

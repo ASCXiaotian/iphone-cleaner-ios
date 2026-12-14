@@ -10,6 +10,31 @@ final class ToolLedgerTests: XCTestCase {
         (0..<count).map { .thisEvent(id: key($0), calendar: key(88)) }
     }
 
+    func test_P0_GEN_05_R04_calendarDigestIsOptionalForOldLogsAndBoundOnceBeforeStaging() throws {
+        let id = UUID()
+        var ledger = ToolLedger(kind: .calendar)
+        try ledger.begin(id: id, items: events(2), at: Date())
+        let oldBytes = try JSONEncoder().encode(ledger)
+        XCTAssertFalse(String(decoding: oldBytes, as: UTF8.self).contains("calendarDigest"))
+        var old = try JSONDecoder().decode(ToolLedger.self, from: oldBytes)
+        try old.validate(for: .calendar)
+        XCTAssertNil(old.pending?.calendarDigest)
+        try old.update(id: id, states: [.unknown, .pending])
+        XCTAssertThrowsError(try old.bindCalendarFiles(id: id, digest: key(1)))
+        try old.acknowledge(XCTUnwrap(old.pending))
+        XCTAssertThrowsError(try ledger.bindCalendarFiles(id: UUID(), digest: key(1)))
+        XCTAssertThrowsError(try ledger.bindCalendarFiles(id: id, digest: Data()))
+        try ledger.bindCalendarFiles(id: id, digest: key(1))
+        XCTAssertThrowsError(try ledger.bindCalendarFiles(id: id, digest: key(2)))
+        try ledger.update(id: id, states: [.unknown, .unknown])
+        var reopened = try JSONDecoder().decode(ToolLedger.self, from: JSONEncoder().encode(ledger))
+        try reopened.validate(for: .calendar)
+        XCTAssertEqual(reopened.pending?.calendarDigest, key(1))
+        try reopened.acknowledge(XCTUnwrap(reopened.pending))
+        XCTAssertNil(reopened.pending)
+        XCTAssertTrue(reopened.records.isEmpty)
+    }
+
     func test_P0_GEN_05_CT_02_onlyVerifiedTargetRecordsAndNoIdentityRetention() throws {
         var ledger = ToolLedger(kind: .contacts)
         let id = UUID()

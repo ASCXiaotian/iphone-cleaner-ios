@@ -191,7 +191,13 @@ private struct CalendarConfirmView: View {
                     Text("JSON 只用于删除前核对。备份含私人内容，请妥善保管。")
                 }
                 Section("逐项核对") {
-                    ForEach(review.selected) { CalendarEventLabel(event: $0) }
+                    Text("以下序号对应本批 JSON 中的 number 和 .ics 中每个 VEVENT 的 X-CLEANER-NUMBER。")
+                    ForEach(review.selected.indices, id: \.self) { index in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("第 \(index + 1) 项").font(.headline)
+                            CalendarEventLabel(event: review.selected[index])
+                        }
+                    }
                 }
                 Section {
                     Button("删这一次", role: .destructive) { confirming = true }

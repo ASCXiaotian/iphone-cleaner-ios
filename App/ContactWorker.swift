@@ -29,7 +29,7 @@ private struct ContactPairs: Codable {
 
     func matches(in read: ContactRead) throws -> Set<Set<String>> {
         var ids: [Data: String] = [:]
-        for record in read.records where record.access == .writable { ids[try key(record)] = record.card.id }
+        for record in read.records where record.access.canAttemptWrite { ids[try key(record)] = record.card.id }
         return Set(pairs.compactMap { pair in
             let mapped = Set(pair.compactMap { ids[$0] })
             return mapped.count == 2 ? mapped : nil
@@ -40,7 +40,7 @@ private struct ContactPairs: Codable {
         guard let target = after.records.first(where: { $0.card.id == plan.mergedTarget.id })
         else { throw ContactMergeError.changed }
         // 授权收缩、版本变化或记录消失，均不再沿用旧标记。
-        let current = try Set(after.records.filter { $0.access == .writable }.map(key))
+        let current = try Set(after.records.filter { $0.access.canAttemptWrite }.map(key))
         pairs = pairs.filter { $0.isSubset(of: current) }
         let saved = try key(target)
         for source in plan.preview.sources { pairs.insert([saved, try key(source)]) }
@@ -219,7 +219,7 @@ actor ContactWorker {
         let after = try? fetch(makeStore(), cancellable: false).read
         let outcome = try? session.finish(write, result: saved ? .saved : .failed, readBack: after)
         if !saved, !Task.isCancelled, let after, (try? backup.participants.validate(after)) != nil {
-            return ContactReport(state: .failed, message: "系统拒绝写入或已取消。重读确认参与的记录未变，已保留选择。")
+            return ContactReport(state: .failed, message: "写入被拒绝或已取消。重读确认参与的记录未变，已保留选择，不会自动重试。")
         }
         guard !Task.isCancelled, outcome == .verified, let after else {
             let reason = saved ? "系统已接受目标写入，但复核未完成或回执已过期。" : "系统返回错误，无法确认目标状态。"

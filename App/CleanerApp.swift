@@ -37,12 +37,12 @@ struct CleanerApp: App {
                         NavigationLink {
                             ContactCleanupView()
                         } label: {
-                            Label("通讯录清理", systemImage: "person.crop.circle.badge.checkmark")
+                            Label("通讯录", systemImage: "person.crop.circle.badge.checkmark")
                         }
                         NavigationLink {
                             CalendarCleanupView()
                         } label: {
-                            Label("过期日程清理", systemImage: "calendar")
+                            Label("日历", systemImage: "calendar")
                         }
                     }
                     .navigationTitle("更多工具")
