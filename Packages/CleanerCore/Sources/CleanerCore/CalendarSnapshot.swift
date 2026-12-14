@@ -6,37 +6,47 @@ public struct CalendarSnapshot {
         public let batchID: UUID
         public let events: [CalendarEvent]
     }
-    public enum Format { case json, ics }
+    public enum Format: Sendable { case json, ics }
     public enum Failure: Error, Equatable {
         case unrepresentableEvent
         case mismatch(Format)
     }
+    private let archive: Archive
+    /// 首尾各一段，中间每段恰好是一个独立实例，包含该实例的全部提醒。
+    private let sections: [Data]
     public let json: Data
-    public let ics: Data
+    public var ics: Data { sections.reduce(into: Data()) { $0.append($1) } }
 
     public init(review: CalendarReview, batchID: UUID) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        json = try encoder.encode(Archive(batchID: batchID, events: review.selected))
+        archive = Archive(batchID: batchID, events: review.selected)
+        json = try encoder.encode(archive)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
         let seconds = review.scan.referenceDate.timeIntervalSinceReferenceDate.rounded(.down)
         let stamp = try Self.timestamp(Date(timeIntervalSinceReferenceDate: seconds), calendar: calendar)
-        var lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CleanerCore//Calendar Backup//EN"]
+        var parts = [try Self.fold(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CleanerCore//Calendar Backup//EN"])]
         for (index, event) in review.selected.enumerated() {
             // 新 UID，重复规则仅作快照注记。导入时不邀请参会人、不重建系列。
-            lines += [
+            var lines = [
                 "BEGIN:VEVENT", "UID:\(batchID.uuidString)-\(index)@cleaner.invalid", "DTSTAMP:\(stamp)",
                 "X-CLEANER-ID:\(Self.escape(event.id))", "X-CLEANER-VERSION:\(Self.escape(event.version))",
                 "X-CLEANER-CALENDAR:\(Self.escape(event.calendarID))", "X-CLEANER-TIMEZONE:\(event.timeZoneID)",
                 "SUMMARY:\(Self.escape(event.title))"
             ]
             var local = calendar
-            if event.allDay, let zone = TimeZone(identifier: event.timeZoneID) { local.timeZone = zone }
+            if event.allDay || event.floating, let zone = TimeZone(identifier: event.timeZoneID) {
+                local.timeZone = zone
+            }
             let suffix = event.allDay ? ";VALUE=DATE" : ""
-            lines.append("DTSTART\(suffix):" + (try Self.timestamp(event.start, calendar: local, day: event.allDay)))
-            lines.append("DTEND\(suffix):" + (try Self.timestamp(event.end, calendar: local, day: event.allDay)))
+            func dateText(_ date: Date) throws -> String {
+                try Self.timestamp(date, calendar: local, day: event.allDay, floating: event.floating)
+            }
+            lines.append("DTSTART\(suffix):" + (try dateText(event.start)))
+            if event.end > event.start { lines.append("DTEND\(suffix):" + (try dateText(event.end))) }
             if let location = event.location { lines.append("LOCATION:\(Self.escape(location))") }
+            if let place = event.structuredLocation { lines.append("X-CLEANER-LOCATION:\(Self.escape(place))") }
             if let notes = event.notes { lines.append("DESCRIPTION:\(Self.escape(notes))") }
             if let url = event.url {
                 guard url.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
@@ -50,6 +60,7 @@ public struct CalendarSnapshot {
             for alarm in event.alarms {
                 lines += ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:\(Self.escape(event.title))"]
                 switch alarm {
+                case .unsupported: throw Failure.unrepresentableEvent
                 case let .absolute(date):
                     lines.append("TRIGGER;VALUE=DATE-TIME:" + (try Self.timestamp(date, calendar: calendar)))
                 case let .relative(seconds):
@@ -58,16 +69,30 @@ public struct CalendarSnapshot {
                 lines.append("END:VALARM")
             }
             lines.append("END:VEVENT")
+            parts.append(try Self.fold(lines))
         }
-        lines.append("END:VCALENDAR")
-        ics = try Self.fold(lines)
+        parts.append(try Self.fold(["END:VCALENDAR"]))
+        sections = parts
     }
 
     public func verify(readBack: Data, format: Format) throws {
-        guard readBack == (format == .json ? json : ics) else { throw Failure.mismatch(format) }
+        switch format {
+        case .json:
+            guard let decoded = try? JSONDecoder().decode(Archive.self, from: readBack),
+                  decoded == archive, readBack == json else { throw Failure.mismatch(format) }
+        case .ics:
+            // 逐实例对照本批新 UID、原始实例标识、字段和折行后的全部字节，不按系列去重。
+            var remaining = readBack
+            for part in sections {
+                guard remaining.prefix(part.count) == part else { throw Failure.mismatch(format) }
+                remaining = remaining.dropFirst(part.count)
+            }
+            guard remaining.isEmpty else { throw Failure.mismatch(format) }
+        }
     }
 
-    private static func timestamp(_ date: Date, calendar: Calendar, day: Bool = false) throws -> String {
+    private static func timestamp(_ date: Date, calendar: Calendar, day: Bool = false,
+                                  floating: Bool = false) throws -> String {
         // ICS 只表示整秒，不能静默截断原事件或提醒时间。
         let seconds = date.timeIntervalSinceReferenceDate
         guard seconds.isFinite, seconds == seconds.rounded(),
@@ -78,7 +103,7 @@ public struct CalendarSnapshot {
             throw Failure.unrepresentableEvent
         }
         let ymd = String(format: "%04d%02d%02d", year, month, d)
-        return day ? ymd : ymd + String(format: "T%02d%02d%02dZ", hour, minute, second)
+        return day ? ymd : ymd + String(format: "T%02d%02d%02d", hour, minute, second) + (floating ? "" : "Z")
     }
 
     private static func escape(_ text: String) -> String {

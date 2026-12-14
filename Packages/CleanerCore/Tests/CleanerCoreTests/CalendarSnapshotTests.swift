@@ -50,9 +50,22 @@ final class CalendarSnapshotTests: XCTestCase {
         XCTAssertThrowsError(try original.verify(readBack: Data(), format: .json))
     }
 
+    func test_P0_CA_01_verifiesEachSavedInstanceAndRejectsTrailingBytes() throws {
+        let review = try F.review([F.event("a", series: F.series), F.event("b", offset: -7200, series: F.series)])
+        let snapshot = try CalendarSnapshot(review: review, batchID: UUID())
+        let saved = snapshot.ics
+        let marker = try XCTUnwrap(saved.range(of: Data("SUMMARY:".utf8), options: .backwards))
+        var edited = saved
+        edited[marker.lowerBound] = 0x41
+        for data in [edited, saved.dropLast(), saved + saved] {
+            XCTAssertThrowsError(try snapshot.verify(readBack: data, format: .ics))
+        }
+        XCTAssertThrowsError(try snapshot.verify(readBack: snapshot.json + Data([0x20]), format: .json))
+    }
+
     func test_P0_CA_01_stopsOnNonrepresentableContentAndAmbiguousAllDayDates() throws {
         for event in [F.event("a", title: "bad\u{00}data"), F.event("a", url: "https://example.invalid/\r\nEND:VEVENT"),
-                      F.event("a", day: true), F.event("a", offset: -7200.5),
+                      F.event("a", day: true), F.event("a", offset: -7200.5), F.event("a", alarms: [.unsupported]),
                       F.event("a", alarms: [.absolute(Date(timeIntervalSince1970: 300_000_000_000))])] {
             let review = try F.review([event])
             XCTAssertThrowsError(try CalendarSnapshot(review: review, batchID: UUID())) {

@@ -125,6 +125,8 @@ private enum VerifyFolders {
         try progressTests(temp)
         try test_P0_GEN_01_changedCatalogStopsBeforeAnyWrite(temp)
         try await test_P0_GEN_05_restartAndAcknowledge(temp)
+        try test_P0_GEN_05_migrationAndLockedSettlement(temp)
+        try verifyToolStorage(temp)
         try await Task {
             let fixture = try Fixture(temp)
             try fixture.make("a", 300_000)
@@ -257,6 +259,81 @@ private enum VerifyFolders {
         precondition(reloaded == cleared && cleared.folderLog == nil && cleared.records.isEmpty)
         precondition(f.access.started == starts && f.access.writes == 2)
         print("GEN-05 通过：同名相对路径、逐项预写、重启恢复、核对失败保留、成功清除且不补记。")
+    }
+
+    static func test_P0_GEN_05_migrationAndLockedSettlement(_ temp: URL) throws {
+        let f = try Fixture(temp)
+        try f.make("sample-subfolder/test-only.txt")
+        let list = try f.scan()
+        let ids = list.files.map(\.id)
+        let plan = try FolderPlan(catalog: list, ids: ids, reference: Date())
+        let batch = try FolderBatch(plan: plan, fresh: list, ids: ids, approvedGroups: [], batchConfirmed: true)
+        var legacy = SpaceHistory()
+        let result = batch.run(id: UUID(), before: try Meter().read(), cancelled: { false },
+                               persist: { try legacy.recordProgress($0) }, remove: { _ in .unknown })
+        let folder = try f.store.prepareDirectory()
+        let main = folder.appendingPathComponent("history.json")
+        let side = folder.appendingPathComponent("folder.json")
+        let original = try JSONEncoder().encode(legacy)
+        try original.write(to: main)
+        var locked = f.store
+        locked.files.read = { _ in throw CocoaError(.fileReadNoPermission) }
+        do { _ = try locked.load(); fatalError("锁定中的旧存档被当作空白或可重置") }
+        catch CocoaError.fileReadNoPermission {}
+        mustFail { try locked.save(SpaceHistory(), replacing: SpaceHistory()) }
+
+        for failure in [side, main] {
+            var interrupted = f.store
+            interrupted.files.write = { data, url, options in
+                if url == failure { throw CocoaError(.fileWriteOutOfSpace) }
+                try data.write(to: url, options: options)
+            }
+            mustFail { _ = try interrupted.load() }
+            let stillThere = try Data(contentsOf: main)
+            precondition(stillThere == original)
+        }
+        let sensitive = try Data(contentsOf: side)
+        try Data([0]).write(to: side)
+        mustFail { _ = try f.store.load() }
+        let unchanged = try Data(contentsOf: main)
+        precondition(unchanged == original)
+        try sensitive.write(to: side)
+        let migrated = try f.store.load()
+        precondition(migrated == legacy && migrated?.folderLog?.states == [.unknown])
+        let index = try Data(contentsOf: main)
+        precondition(!String(decoding: index, as: UTF8.self).contains("sample-subfolder"))
+        try manager.removeItem(at: side)
+        mustFail { _ = try f.store.load() }
+        try sensitive.write(to: side)
+
+        locked.files.read = { url in
+            if url == side { throw CocoaError(.fileReadNoPermission) }
+            return try Data(contentsOf: url)
+        }
+        mustFail { _ = try locked.load() }
+        var history = legacy
+        for source: MeasurementSource in [.videoCompression, .livePhotos] {
+            let id = UUID()
+            let item = MediaItem(id: "synthetic", sizeBytes: 40, location: .local)
+            let estimate = try PhotoEstimate([item], subtractingCopy: 10)
+            var draft = history
+            try draft.preparePhoto(id: id, source: source, estimate: estimate, targets: ["test"], before: Meter().read())
+            try f.store.save(draft, replacing: history)
+            history = draft
+            try draft.settlePhoto(id: id, status: .moved, after: Meter().read())
+            try locked.save(draft, replacing: history)
+            history = draft
+        }
+        let recovered = try f.store.load()
+        let afterLock = try Data(contentsOf: side)
+        precondition(afterLock == sensitive && recovered == history && history.records.count == 2)
+        var cleared = history
+        try cleared.closeFolderLog(result.log, after: nil)
+        mustFail { try locked.save(cleared, replacing: history) }
+        try f.store.save(cleared, replacing: history)
+        let final = try f.store.load()
+        precondition(final == cleared && final?.records.count == 2 && !manager.fileExists(atPath: side.path))
+        print("GEN-05 / H-01 通过：模拟锁定、旧存档拆分两处失败、保留未知日志、视频与 Live Photo 独立结算。")
     }
 
     static func coordinationTests(_ temp: URL) throws {

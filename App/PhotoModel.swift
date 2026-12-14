@@ -165,7 +165,7 @@ final class PhotoModel: ObservableObject {
         running = mode
         let token = scanID
         let limited = access == .limited
-        work = Task {
+        work = Task { [self] in
             defer {
                 if token == scanID { running = nil; work = nil }
             }

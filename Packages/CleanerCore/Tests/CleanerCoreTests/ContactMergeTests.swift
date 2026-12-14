@@ -1,6 +1,18 @@
 import CleanerCore
 import XCTest
 
+// 这些用例模拟用户逐项同意所有单一新增值。冲突仍须每项显式指定。
+private extension ContactMergePreview {
+    func plan(choices: [ContactCard.Field: String], userSelectedVCF: String) throws -> ContactMergePlan {
+        var selected = choices
+        for (key, values) in options where conflicts[key] == nil {
+            selected[key] = values.first(where: { !$0.isEmpty })
+        }
+        let decisions = Dictionary(uniqueKeysWithValues: additions.indices.map { ($0, Decision.add(additions[$0][0])) })
+        return try plan(choices: selected, decisions: decisions, userSelectedVCF: userSelectedVCF)
+    }
+}
+
 final class ContactMergeTests: XCTestCase {
     private let file = "picked/contacts.vcf"
     private let phone = ContactCard.Value(.phone, label: "手机", value: "1234567")
@@ -18,7 +30,7 @@ final class ContactMergeTests: XCTestCase {
     private var a: ContactCard { card("a", [.name: "甲"], [phone, address]) }
     private var b: ContactCard { card("b", [.organization: "乙"], [work, email, email]) }
     private var merged: ContactCard {
-        card("a", [.name: "甲", .organization: "乙"], [phone, address, work, email, email])
+        card("a", [.name: "甲", .organization: "乙"], [phone, address, email])
     }
 
     private func record(_ card: ContactCard, version: String = "1", unified: Bool = false,
@@ -118,7 +130,7 @@ final class ContactMergeTests: XCTestCase {
         XCTAssertEqual(write.originalVersion, "1")
         XCTAssertEqual(write.target.id, "c")
         XCTAssertEqual(write.target.fields, [.name: "甲", .organization: "乙", .nickname: "丙"])
-        XCTAssertEqual(write.target.values, [phone, email, address, work, email])
+        XCTAssertEqual(write.target.values, [phone, email, address])
         let after = read(4, [record(a), record(write.target, version: "2"), record(b)])
         XCTAssertEqual(try session.finish(write, result: .saved, readBack: after), .verified)
     }
@@ -217,7 +229,7 @@ final class ContactMergeTests: XCTestCase {
         XCTAssertThrowsError(try preview(read(1, before), ids: ["a", "b", "c"]))
         XCTAssertTrue(ContactMergePlan.syncWarning.contains("iCloud"))
         XCTAssertTrue(ContactMergePlan.syncWarning.contains("延迟"))
-        XCTAssertTrue(ContactMergePlan.syncWarning.contains("再次合并"))
+        XCTAssertTrue(ContactMergePlan.syncWarning.contains("再合并一次"))
 
         func mergedFirst() throws -> ContactMergeSession {
             let session = ContactMergeSession()
@@ -286,7 +298,7 @@ final class ContactMergeTests: XCTestCase {
     }
 
     func test_P0_GEN_02_contactSummaryBindsDestinationScopeAndResolvedFieldsToConfirmation() throws {
-        let other = card("b", [.name: "乙"], [work])
+        let other = card("b", [.name: "乙"], [work, email])
         let records = [record(a), record(other)]
         let review = try preview(read(1, records, scope: limited))
         let displayed = try review.plan(choices: [.name: "甲"], userSelectedVCF: file)

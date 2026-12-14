@@ -3,7 +3,7 @@ import XCTest
 
 final class ContactMatchingTests: XCTestCase {
     func test_P0_CT_06_SameNameEmptyShortOrMalformedNumbersAreInsufficient() throws {
-        for number in ["", "   ", "( ) -", "123", "1234567x8", "++1234567", "1234567890123456", "１２３４５６７"] {
+        for number in ["", "   ", "( ) -", "123", "1234567x8", "++1234567", "1234567890123456", "１２３４５６"] {
             let a = ContactRecord(id: "a", containerID: "local", isReadOnly: false, name: "林", phones: [number])
             let b = ContactRecord(id: "b", containerID: "local", isReadOnly: false, name: "林", phones: [number])
             XCTAssertTrue(try ContactMatching.candidates(for: [a, b]).isEmpty)

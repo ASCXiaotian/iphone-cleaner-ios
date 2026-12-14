@@ -129,6 +129,21 @@ final class FolderDescriptor {
         return FolderNode(info)
     }
 
+    func createBackup(_ data: Data, named name: String) throws {
+        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.utf8.contains(0)
+        else { throw FolderFailure.unsafePath }
+        #if os(iOS)
+        let file = CleanerCreateBackup(fd, name)
+        #else
+        let file = openat(fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        #endif
+        guard file >= 0 else { throw issue() }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        try handle.write(contentsOf: data)
+        try handle.synchronize()
+        try handle.close()
+    }
+
     func stream(_ name: String, expected: FolderNode, consume: (Data) -> Void) throws -> UInt64 {
         guard expected.regular, !expected.dataless, try node(name) == expected else { throw FolderFailure.changed }
         let file = openChild(fd, name, 0)

@@ -34,6 +34,16 @@ struct CleanerApp: App {
                         } label: {
                             Label(MeasurementSource.authorizedFiles.title, systemImage: "folder")
                         }
+                        NavigationLink {
+                            ContactCleanupView()
+                        } label: {
+                            Label("通讯录清理", systemImage: "person.crop.circle.badge.checkmark")
+                        }
+                        NavigationLink {
+                            CalendarCleanupView()
+                        } label: {
+                            Label("过期日程清理", systemImage: "calendar")
+                        }
                     }
                     .navigationTitle("更多工具")
                 }
@@ -53,6 +63,9 @@ struct CleanerApp: App {
             .environmentObject(folders)
             .tint(.teal)
             .onAppear { photos.scene(scenePhase) }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                storage.refresh()
+            }
             .onChange(of: scenePhase) { phase in
                 photos.scene(phase)
                 if phase != .active { folders.leaveForeground() }

@@ -2,13 +2,15 @@ import Foundation
 
 /// 原值用于备份和核对。复合字段须由适配器提供无损表示，不能用展示字符串代替。
 /// 备注不在字段集合中。不得请求、备份或覆盖备注。
-public struct ContactCard: Equatable {
-    public enum Field: Hashable {
-        case name, organization, nickname, department, jobTitle, birthday, nonGregorianBirthday, image
+public struct ContactCard: Equatable, Sendable {
+    public enum Field: String, Hashable, CaseIterable, Sendable {
+        case name, familyName, middleName, namePrefix, nameSuffix, previousFamilyName
+        case phoneticGivenName, phoneticMiddleName, phoneticFamilyName, phoneticOrganizationName
+        case nickname, organization, department, jobTitle, birthday, nonGregorianBirthday, image, contactType
     }
 
-    public struct Value: Hashable {
-        public enum Kind: Hashable {
+    public struct Value: Hashable, Sendable {
+        public enum Kind: String, Hashable, CaseIterable, Sendable {
             case phone, email, address, url, date, relation, socialProfile, instantMessage
         }
 
@@ -20,6 +22,15 @@ public struct ContactCard: Equatable {
             self.kind = kind
             self.label = label
             self.value = value
+        }
+
+        /// 电话和邮箱不因标签或格式不同再加一条。已有标签留在原记录上。
+        fileprivate var identity: Self {
+            switch kind {
+            case .phone: return Self(kind, label: nil, value: ContactMatching.phoneKey(value) ?? value)
+            case .email: return Self(kind, label: nil, value: ContactMatching.emailKey(value) ?? value)
+            default: return self
+            }
         }
     }
 
@@ -35,8 +46,14 @@ public struct ContactCard: Equatable {
         self.values = values
     }
 
+    public var name: String {
+        let parts: [Field] = [.namePrefix, .familyName, .middleName, .name, .nameSuffix, .previousFamilyName,
+                              .nickname, .phoneticFamilyName, .phoneticMiddleName, .phoneticGivenName]
+        return parts.compactMap { fields[$0] }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     // vCard 可以重排多值，不能丢失标签、重复次数或改变标签与值的对应关系。
-    fileprivate var counts: [Value: Int] {
+    private var counts: [Value: Int] {
         values.reduce(into: [:]) { $0[$1, default: 0] += 1 }
     }
 
@@ -44,16 +61,31 @@ public struct ContactCard: Equatable {
         lhs.id == rhs.id && lhs.containerID == rhs.containerID &&
         lhs.fields == rhs.fields && lhs.counts == rhs.counts
     }
+
+    public func includes(_ other: Self) -> Bool {
+        containerID == other.containerID &&
+        other.fields.allSatisfy { fields[$0.key] == $0.value } &&
+        Set(values.map(\.identity)).isSuperset(of: other.values.map(\.identity))
+    }
+
+    /// 多人组也应有一个共同目标，不能沿着一串两两相交的号码推断整组都已合并。
+    public static func alreadyMerged(_ cards: [Self], completed: Set<Set<String>>) -> Bool {
+        cards.count > 1 && cards.contains { target in
+            cards.allSatisfy { source in
+                source.id == target.id || (source.containerID == target.containerID &&
+                    (target.includes(source) || completed.contains([source.id, target.id])))
+            }
+        }
+    }
 }
 
-public struct ContactSnapshot: Equatable {
-    public enum Access { case writable, readOnly, managed, unknown }
+public struct ContactSnapshot: Equatable, Sendable {
+    public enum Access: Sendable { case writable, readOnly, managed, unknown }
 
     public let card: ContactCard
     public let version: String
     public let isUnified: Bool
     public let access: Access
-    /// 除备注外，读取不完整、存在无法保全的未建模内容或无法无损写回时必须为 false。
     public let canPreserveAllFields: Bool
 
     public init(card: ContactCard, version: String, isUnified: Bool, access: Access,
@@ -65,10 +97,9 @@ public struct ContactSnapshot: Equatable {
         self.canPreserveAllFields = canPreserveAllFields
     }
 
-    fileprivate var projection: ContactRecord {
-        ContactRecord(id: card.id, containerID: card.containerID, isReadOnly: access != .writable,
-                      name: card.fields[.name] ?? "",
-                      phones: card.values.filter { $0.kind == .phone }.map(\.value),
+    public var projection: ContactRecord {
+        ContactRecord(id: card.id, containerID: card.containerID, isReadOnly: access != .writable || isUnified,
+                      name: card.name, phones: card.values.filter { $0.kind == .phone }.map(\.value),
                       emails: card.values.filter { $0.kind == .email }.map(\.value),
                       organization: card.fields[.organization] ?? "")
     }
@@ -81,8 +112,8 @@ public enum ContactMergeError: Error {
 }
 
 /// 一次完整的授权范围内重读。sequence 由适配器在实际取回新数据后递增。
-public struct ContactRead {
-    public enum Authorization: Equatable {
+public struct ContactRead: Sendable {
+    public enum Authorization: Equatable, Sendable {
         case denied
         case full(revision: String)
         case limited(revision: String, visibleIDs: Set<String>)
@@ -91,14 +122,22 @@ public struct ContactRead {
     public let sequence: UInt64
     public let authorization: Authorization
     public let records: [ContactSnapshot]
+    public let databaseVersion: Data
 
-    public init(sequence: UInt64, authorization: Authorization, records: [ContactSnapshot]) {
+    public init(sequence: UInt64, authorization: Authorization, records: [ContactSnapshot],
+                databaseVersion: Data = Data()) {
         self.sequence = sequence
         self.authorization = authorization
         self.records = records
+        self.databaseVersion = databaseVersion
     }
 
-    func members(_ ids: Set<String>) throws -> [ContactSnapshot] {
+    public func candidates() throws -> [ContactCandidate] {
+        try validateAccess()
+        return try ContactMatching.candidates(for: records.map(\.projection))
+    }
+
+    private func validateAccess() throws {
         let allIDs = records.map(\.card.id)
         try validateIDs(allIDs)
         switch authorization {
@@ -108,6 +147,10 @@ public struct ContactRead {
             try validateIDs([revision])
             guard Set(allIDs) == visibleIDs else { throw ContactMergeError.notAuthorized }
         }
+    }
+
+    func members(_ ids: Set<String>) throws -> [ContactSnapshot] {
+        try validateAccess()
         let selected = records.filter { ids.contains($0.card.id) }.sorted { $0.card.id < $1.card.id }
         guard selected.count == ids.count, let first = selected.first else { throw ContactMergeError.invalidGroup }
         try validateIDs([first.card.containerID])
@@ -121,49 +164,97 @@ public struct ContactRead {
     }
 }
 
-/// 一次只预览一个完整的同号候选。用户显式选择参加合并的组和写入目标。
-public struct ContactMergePreview: Equatable {
+/// 先选参与人。大组允许明确勾选子集，但同时绑定完整分组和所有重叠组。
+public struct ContactParticipants: Equatable, Sendable {
+    public let members: [ContactSnapshot]
+    public let groupIDs: Set<String>
+    let authorization: ContactRead.Authorization
+    let databaseVersion: Data
+    let overlaps: [[String]]
+
+    public init(read: ContactRead, selectedIDs: [String], groupIDs: Set<String>) throws {
+        try validateIDs(selectedIDs)
+        guard selectedIDs.count <= DeletionReview.batchLimit else { throw ContactMergeError.batchTooLarge }
+        let ids = Set(selectedIDs)
+        let selected = try read.members(ids)
+        let groups = try read.candidates().map { $0.records.map(\.id) }.filter { !ids.isDisjoint(with: $0) }
+        guard ids.count > 1, ids.isSubset(of: groupIDs), groups.contains(where: { Set($0) == groupIDs })
+        else { throw ContactMergeError.invalidGroup }
+        members = selected
+        self.groupIDs = groupIDs
+        authorization = read.authorization
+        databaseVersion = read.databaseVersion
+        overlaps = groups
+    }
+
+    public func validate(_ read: ContactRead) throws {
+        guard try Self(read: read, selectedIDs: members.map(\.card.id), groupIDs: groupIDs) == self
+        else { throw ContactMergeError.changed }
+    }
+
+    public func verify(_ cards: [ContactCard]) throws {
+        guard cards.sorted(by: { $0.id < $1.id }) == members.map(\.card)
+        else { throw ContactMergeError.invalidBackup }
+    }
+}
+
+public struct ContactMergePreview: Equatable, Sendable {
+    public enum Decision: Equatable, Sendable {
+        case keep, add(ContactCard.Value)
+    }
+
     public let sequence: UInt64
-    public let authorization: ContactRead.Authorization
+    public let participants: ContactParticipants
+    public var authorization: ContactRead.Authorization { participants.authorization }
     public let target: ContactSnapshot
     public let sources: [ContactSnapshot]
-    public let conflicts: [ContactCard.Field: Set<String>]
-    private let options: [ContactCard.Field: Set<String>]
+    /// 每个可改变的单值必须选择一次，空字符串代表保留目标空值。
+    public let options: [ContactCard.Field: Set<String>]
+    public var conflicts: [ContactCard.Field: Set<String>] { options.filter { !$0.value.contains("") || $0.value.count > 2 } }
+    /// 每组只能追加一种原值和标签，或保留目标。保留项及已有重复项都不动。
+    public let additions: [[ContactCard.Value]]
 
     public var scopeNotice: String? {
         if case .limited = authorization { return "仅统计已授权的联系人" }
         return nil
     }
 
-    public init(read: ContactRead, selectedIDs: [String], targetID: String?) throws {
-        try validateIDs(selectedIDs)
-        guard selectedIDs.count <= DeletionReview.batchLimit else { throw ContactMergeError.batchTooLarge }
-        let ids = Set(selectedIDs)
-        let members = try read.members(ids)
-        guard let target = members.first(where: { $0.card.id == targetID }),
-              try ContactMatching.candidates(for: read.records.map(\.projection)).contains(where: {
-                  Set($0.records.map(\.id)) == ids
-              }) else { throw ContactMergeError.invalidGroup }
-
-        var options: [ContactCard.Field: Set<String>] = [:]
-        for member in members {
-            for (key, value) in member.card.fields where !value.isEmpty {
-                options[key, default: []].insert(value)
+    public init(read: ContactRead, selectedIDs: [String], targetID: String?, groupIDs: Set<String>? = nil) throws {
+        let selection = try ContactParticipants(read: read, selectedIDs: selectedIDs, groupIDs: groupIDs ?? Set(selectedIDs))
+        guard let target = selection.members.first(where: { $0.card.id == targetID })
+        else { throw ContactMergeError.invalidGroup }
+        sequence = read.sequence
+        participants = selection
+        self.target = target
+        sources = selection.members.filter { $0.card.id != targetID }
+        var choices: [ContactCard.Field: Set<String>] = [:]
+        var groups: [[ContactCard.Value]] = []
+        var indices: [ContactCard.Value: Int] = [:]
+        let existing = Set(target.card.values.map(\.identity))
+        for source in sources {
+            for (key, value) in source.card.fields where !value.isEmpty && target.card.fields[key] != value {
+                choices[key, default: [target.card.fields[key] ?? ""]].insert(value)
+            }
+            for value in source.card.values where !existing.contains(value.identity) {
+                if let index = indices[value.identity] {
+                    if !groups[index].contains(value) { groups[index].append(value) }
+                } else {
+                    indices[value.identity] = groups.count
+                    groups.append([value])
+                }
             }
         }
-        sequence = read.sequence
-        authorization = read.authorization
-        self.target = target
-        sources = members.filter { $0.card.id != targetID }
-        self.options = options
-        conflicts = options.filter { $0.value.count > 1 }
+        options = choices
+        additions = groups
     }
 
-    public func plan(choices: [ContactCard.Field: String], userSelectedVCF: String) throws -> ContactMergePlan {
+    public func plan(choices: [ContactCard.Field: String], decisions: [Int: Decision],
+                     userSelectedVCF: String) throws -> ContactMergePlan {
         guard target.canPreserveAllFields, sources.allSatisfy(\.canPreserveAllFields)
         else { throw ContactMergeError.incompleteFields }
-        guard Set(choices.keys) == Set(conflicts.keys),
-              choices.allSatisfy({ conflicts[$0.key]?.contains($0.value) == true })
+        guard Set(choices.keys) == Set(options.keys),
+              choices.allSatisfy({ options[$0.key]?.contains($0.value) == true }),
+              Set(decisions.keys) == Set(additions.indices)
         else { throw ContactMergeError.unresolvedConflicts }
         try validateIDs([userSelectedVCF])
         let name = userSelectedVCF.split(separator: "/", omittingEmptySubsequences: false).last
@@ -171,36 +262,34 @@ public struct ContactMergePreview: Equatable {
         else { throw ContactMergeError.invalidBackup }
 
         var fields = target.card.fields
-        for (key, values) in options {
-            fields[key] = choices[key] ?? values.first
+        var changed = Set<String>()
+        for (key, value) in choices where !value.isEmpty && value != fields[key] {
+            fields[key] = value
+            changed.insert(key.rawValue)
         }
-        // 多重集并集。保留每种原值及标签的最大出现次数，避免反复追加共享号码。
         var values = target.card.values
-        var counts = target.card.counts
-        for source in sources {
-            var seen: [ContactCard.Value: Int] = [:]
-            for value in source.card.values {
-                let occurrence = (seen[value] ?? 0) + 1
-                seen[value] = occurrence
-                if occurrence > counts[value, default: 0] {
-                    counts[value] = occurrence
-                    values.append(value)
-                }
+        for index in additions.indices {
+            if case let .add(value) = decisions[index] {
+                guard additions[index].contains(value) else { throw ContactMergeError.unresolvedConflicts }
+                changed.insert(value.kind.rawValue)
+                values.append(value)
             }
         }
+        guard !changed.isEmpty else { throw ContactMergeError.unchangedTarget }
         let merged = ContactCard(id: target.card.id, containerID: target.card.containerID,
                                  fields: fields, values: values)
-        guard merged != target.card else { throw ContactMergeError.unchangedTarget }
-        return ContactMergePlan(preview: self, userSelectedVCF: userSelectedVCF, mergedTarget: merged)
+        return ContactMergePlan(preview: self, userSelectedVCF: userSelectedVCF, mergedTarget: merged,
+                                changedFields: changed.sorted())
     }
 }
 
-public struct ContactMergePlan: Equatable {
+public struct ContactMergePlan: Equatable, Sendable {
     public let preview: ContactMergePreview
     public let userSelectedVCF: String
     public let mergedTarget: ContactCard
+    public let changedFields: [String]
     public var participantCount: Int { preview.sources.count + 1 }
     public static let notesWarning = "备注无法读取或备份，来源联系人已保留，需要你自己核对后再手动删除。"
-    public static let syncWarning = "iCloud 联系人的修改会同步到所有设备。同步可能有延迟，请勿因短时间内仍看到重复而再次合并。"
+    public static let syncWarning = "iCloud 联系人的修改会同步到其他设备，同步有延迟，不要因为短时间内还看到重复就再合并一次。"
     public static let backupWarning = "备份只能恢复已导出的字段。"
 }

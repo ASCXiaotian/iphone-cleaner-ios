@@ -26,8 +26,13 @@ final class StorageModel: ObservableObject {
     @Published private(set) var historyIssue: HistoryProblem?
     @Published private(set) var recovered = false
     @Published private(set) var notice: String?
+    @Published private(set) var toolLogs: [ToolKind: ToolLedger] = [:]
+    @Published private(set) var toolIssues = Set<ToolKind>()
+    @Published private(set) var activeTools = Set<ToolKind>()
+    @Published private(set) var toolNotice: String?
 
     private let service = MeasurementService(meter: DataVolume())
+    private let journal = ToolJournal()
     private var refreshRequested = false
     var recoveryPrompt: UUID?
 
@@ -44,6 +49,17 @@ final class StorageModel: ObservableObject {
         current = nil
         Task {
             current = try? await service.read()
+            for kind in ToolKind.allCases {
+                do {
+                    let (ledger, active) = try await service.readLedger(journal, kind)
+                    toolLogs[kind] = ledger
+                    if active { activeTools.insert(kind) } else { activeTools.remove(kind) }
+                    toolIssues.remove(kind)
+                } catch {
+                    toolLogs[kind] = nil
+                    toolIssues.insert(kind)
+                }
+            }
             if history == nil {
                 do {
                     history = try await service.load()
@@ -53,6 +69,23 @@ final class StorageModel: ObservableObject {
                 }
             }
             endOperation()
+        }
+    }
+
+    func acknowledge(_ batch: ToolLedger.Batch, in kind: ToolKind) {
+        guard !busy, toolLogs[kind]?.pending == batch else { return }
+        busy = true
+        Task {
+            defer {
+                refreshRequested = true
+                endOperation()
+            }
+            do {
+                try await service.clearLedger(journal, batch, kind)
+                toolNotice = "已关闭核对提示。本次不补记成功或空间变化。"
+            } catch {
+                toolNotice = "未能关闭提示。请确认操作已结束，解锁后刷新并重新核对。"
+            }
         }
     }
 
@@ -179,5 +212,16 @@ final class StorageModel: ObservableObject {
             do { history = try await service.acknowledge(log, in: previous) }
             catch { notice = "未能更新操作日志，请检查本机空间后重试。" }
         }
+    }
+}
+
+private extension MeasurementService {
+    func readLedger(_ file: ToolJournal, _ kind: ToolKind) throws -> (ToolLedger, Bool) {
+        let ledger = try file.snapshot(kind)
+        return (ledger, ledger.pending.map { ToolJournal.isActive($0.id) } ?? false)
+    }
+
+    func clearLedger(_ file: ToolJournal, _ batch: ToolLedger.Batch, _ kind: ToolKind) throws {
+        try file.acknowledge(batch, in: kind)
     }
 }

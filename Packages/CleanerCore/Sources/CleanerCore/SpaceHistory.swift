@@ -39,7 +39,7 @@ public enum MeasurementSource: String, Codable, Sendable {
         case .livePhotos: return "Live Photo"
         case .videoCompression: return "视频压缩"
         case .qualityPhotos: return "模糊与过暗"
-        case .authorizedFiles: return "授权文件夹清理"
+        case .authorizedFiles: return "授权文件夹"
         }
     }
 }
@@ -120,6 +120,15 @@ public struct SpaceHistory: Equatable, Codable, Sendable {
     public private(set) var folderLog: FolderLog?
 
     public init() {}
+
+    /// 仅还原独立存档里的待核对信息，不生成执行计划。兼容没有路径的旧批次。
+    public mutating func restoreFolderLog(_ log: FolderLog) throws {
+        try log.validate()
+        let id = log.start.id
+        guard folderLog == nil, pending?.id != id, photoLog?.start.id != id,
+              !records.contains(where: { $0.id == id }) else { throw Failure.duplicateID }
+        folderLog = log
+    }
 
     public mutating func recordProgress(_ log: FolderLog) throws {
         try log.validate()
