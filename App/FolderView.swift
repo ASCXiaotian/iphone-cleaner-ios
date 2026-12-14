@@ -29,6 +29,24 @@ private struct DirectoryPicker: UIViewControllerRepresentable {
     }
 }
 
+/// 两个备份工具共用明确的选择与取消回调。等目录页关闭后再进入确认页，
+/// 避免 iOS 16 fileImporter 关闭绑定与成功回调的先后顺序影响结果。
+struct BackupFolderPicker: View {
+    let finish: (URL?) -> Void
+    @State private var presented = false
+    @State private var selected: URL?
+
+    var body: some View {
+        Color.clear.onAppear { presented = true }
+            .sheet(isPresented: $presented, onDismiss: { finish(selected) }) {
+                DirectoryPicker { url in
+                    selected = url
+                    presented = false
+                }
+            }
+    }
+}
+
 struct FolderView: View {
     @EnvironmentObject private var model: FolderModel
     @EnvironmentObject private var storage: StorageModel
@@ -46,7 +64,7 @@ struct FolderView: View {
                 }
                 if let notice = model.notice { Text(notice).foregroundStyle(.secondary) }
                 if !storage.busy && (storage.history == nil || storage.history?.folderLog != nil) {
-                    Text("请先到空间总览载入历史或核对上次授权文件夹清理。")
+                    Text("请先到空间总览载入历史或核对上次文件夹操作。")
                 }
             } footer: {
                 Text("仅扫描所选目录，跳过隐藏项、链接和特殊文件。只在本机比对同大小文件内容。云端占位和信息不全的项目仅展示。")
@@ -201,7 +219,7 @@ private struct FolderReview: View {
                 totals
                 ForEach(plan.fullGroups.indices, id: \.self) { index in
                     let group = plan.fullGroups[index]
-                    Section("整组删除 · 不保留任何副本") {
+                    Section("这一组会一个不剩") {
                         ForEach(group) { FileLabel(file: $0) }
                         if approvals.contains(group[0].id) {
                             Label("已确认整组删除", systemImage: "checkmark.circle")

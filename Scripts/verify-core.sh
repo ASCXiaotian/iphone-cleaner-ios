@@ -47,5 +47,6 @@ swiftc -parse-as-library -I "$work" -L "$work" -lCleanerCore -Xlinker -rpath -Xl
 # 仅使用自造临时文件。系统选择器和协调器用假实现，实际运行逐级检查、哈希读取和删除适配器。
 swiftc -parse-as-library -I "$work" -L "$work" -lCleanerCore -Xlinker -rpath -Xlinker "$work" \
   App/HistoryFile.swift App/MeasurementService.swift App/FolderDescriptor.swift App/FolderReader.swift \
-  App/FolderJob.swift Scripts/VerifyFolders.swift -o "$work/folders"
+  App/FolderJob.swift App/BackupDirectory.swift App/ToolJournal.swift \
+  Scripts/VerifyFolders.swift Scripts/VerifyToolStorage.swift -o "$work/folders"
 "$work/folders"

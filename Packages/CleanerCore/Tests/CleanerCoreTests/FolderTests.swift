@@ -187,7 +187,7 @@ final class FolderTests: XCTestCase {
         XCTAssertEqual(log.completed, 2)
         XCTAssertEqual(log.failed, 1)
         XCTAssertEqual(log.remaining, 1)
-        XCTAssertEqual(MeasurementSource.authorizedFiles.title, "授权文件夹清理")
+        XCTAssertEqual(MeasurementSource.authorizedFiles.title, "授权文件夹")
         XCTAssertEqual(try decoded(XCTUnwrap(interrupted)).folderLog?.states, [.deleted,.deleted,.unknown,.waiting])
         XCTAssertThrowsError(try history.closeFolderLog(XCTUnwrap(interrupted?.folderLog), after: nil))
         try history.closeFolderLog(log, after: after)
@@ -246,6 +246,21 @@ final class FolderTests: XCTestCase {
         XCTAssertEqual(closed.pending, pending)
         XCTAssertTrue(closed.records.isEmpty)
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(closed), as: UTF8.self).contains("同名"))
+    }
+
+    func test_P0_GEN_05_splitJournalRestoresOnlyToCompatibleHistory() throws {
+        let id = UUID()
+        let result = try batch().run(id: id, before: before, cancelled: { false },
+                                     persist: { _ in }, remove: { _ in .unknown })
+        var history = SpaceHistory()
+        try history.restoreFolderLog(result.log)
+        XCTAssertEqual(try decoded(history).folderLog, result.log)
+        XCTAssertThrowsError(try history.restoreFolderLog(result.log))
+        try history.closeFolderLog(result.log, after: nil)
+        try history.begin(.overview, before: before, id: id)
+        XCTAssertThrowsError(try history.restoreFolderLog(result.log))
+        try history.finish(XCTUnwrap(history.pending), after: after)
+        XCTAssertThrowsError(try history.restoreFolderLog(result.log))
     }
 
     func test_P0_GEN_05_all500RowsRemainInReviewOrderOnRestart() throws {

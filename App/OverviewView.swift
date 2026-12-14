@@ -43,6 +43,7 @@ struct OverviewView: View {
             }
 
             PhotoSummarySection()
+            ToolHistorySections()
             if let log = storage.history?.folderLog, !storage.busy {
                 Section("上次\(log.start.source.title) · \(log.states.count) 项") {
                     Text(log.start.before.capturedAt.formatted())
@@ -88,7 +89,7 @@ struct OverviewView: View {
                     if let record = history.records.first {
                         RecordRow(record: record)
                     } else {
-                        Text("还没有清理记录。").foregroundStyle(.secondary)
+                        Text("还没有空间测量记录。").foregroundStyle(.secondary)
                     }
                     NavigationLink("查看全部记录") { HistoryView() }
                 } else {
@@ -118,7 +119,7 @@ private struct HistoryView: View {
         List {
             if let history = storage.history {
                 if history.records.isEmpty {
-                    Text("还没有清理记录。")
+                    Text("还没有空间测量记录。")
                 } else {
                     Section {
                         Text("共 \(history.records.count) 次测量")

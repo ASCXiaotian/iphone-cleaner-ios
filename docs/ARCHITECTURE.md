@@ -1,6 +1,6 @@
 # Phase 1 架构
 
-原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.3 Slice 1 提供容量、手动测量、九份向导、相册复核、单条媒体转换和授权文件夹清理。默认零扩展。
+原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.3 Slice 2 在「更多工具」依次提供授权文件夹、通讯录、日历。默认零扩展，无短信入口。启动及进入总览不请求任何数据访问权。
 
 总览按顺序保留截图、大视频、相似照片、清理向导四个入口（N-01）。相册按截图、录屏、大视频、相似照片、模糊与过暗照片、Live Photo 瘦身排列。压缩仅在录屏和大视频行内提供。
 
@@ -24,6 +24,13 @@
 - 文件丢失、读取或权限错误、存档版本不支持均不提供损坏重置。仅当完整读出后解码或数据校验失败，才允许用户选择「备份损坏文件并重新开始」。取消、重新载入及回前台均不移动或覆盖原件。二次确认后，actor 消耗一次性凭证，复验文件编号、原始字节和损坏状态，将原件改名为同目录的 `history.corrupt-<UUID>.json`。备份失败立即停止。备份成功后把空的版本 1 存档写入临时文件，再用同目录硬链接原子发布，目标已存在时失败。若初始化失败或中断，保留备份，用户可重试创建空历史或重新载入已有文件。
 - [Apple 磁盘空间用途](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype)仅用于本机展示及本地历史对比。`project.yml` 把 `Config/PrivacyInfo.xcprivacy` 显式加入主应用 Copy Bundle Resources，声明 `NSPrivacyAccessedAPICategoryDiskSpace` 的 `85F4.1`。容量与派生值不离开本机，验包时检查 `.app/PrivacyInfo.xcprivacy`。
 
+### 中断、升级与锁屏（GEN-05/07、H-01）
+
+- `history.json` 使用[首次解锁后可访问](https://developer.apple.com/documentation/foundation/nsdata/writingoptions/completefileprotectionuntilfirstuserauthentication)的保护等级。进行中的文件夹批次在主文件只留 UUID。相册、视频和 Live Photo 提交后的后台结算只比对及原子更新这一索引和测量数据，无须解锁敏感文件。设备重启后首次解锁前仍不可用，后台时间也不保证充足。
+- `folder.json`、`contacts.json`、`calendar.json` 分别使用[完整保护](https://developer.apple.com/documentation/foundation/nsdata/writingoptions/completefileprotection)，所在目录排除系统备份。写入后检查文件保护属性及实际字节。锁屏导致回执保存失败时，保留最后可靠状态。权限不足、缺失被引用的日志、日志冲突或不可解析时阻断受影响的操作，不能按空日志覆盖。解锁、返回前台或手动刷新会重试载入，绝不重放写入。
+- 旧版 `history.json` 内嵌 `folderLog` 时，先把批次单独写盘并读回复验，再比对原存档，最后原子替换主文件，绝不先放宽含路径文件的保护。中断后若两份日志一致，可继续拆分。若已结算而清理前退出，必须匹配 UUID、起始快照及逐项状态才清掉残留。索引写入前中断留下的独立日志会恢复为待核对。对没有内嵌日志、仍沿用旧保护属性的历史，成功解码后才校正属性。已确认保留的损坏原件使用完整保护。
+- 通讯录和日历各只允许一批待处理。`ToolJournal` 在进程锁内校验批次的执行者，活动批次不能被总览清除。每次提交前将受影响项从「未尝试」改记为「未知」并落盘。系统标识以每批 UUID 加盐做 SHA-256，分别记录目标、来源与固定字段类别，或实例、日历与单次范围。日志不含个人字段值、事件正文、书签、导出路径或系统错误原文。总览显示备份文件随机编号、目标序号和计划字段类别，按确认顺序列出完成、失败、未知和未尝试。未知或部分完成需人工核对，清除不补记成功。整批核实完成后同一次原子写入只留下时间、批次号和数量，独立于空间差值。
+
 ## 相册事务与中断（GEN-01/05/07、D-01、S-08、V-05）
 
 1. 用户进入具体功能后主动发起扫描。App 解释用途并按需请求最小权限，拒绝、有限授权、撤销和无数据分别展示。启动不批量请求权限。
@@ -39,7 +46,7 @@
 
 - **空间**。相册已知原件总量、本机预计释放以及实测可用量变化分开展示。仅本机且大小已知的原件计入本机估算。
 - **媒体**。`MediaGrouping` 拒绝无效或重复 ID。优先按同类型、同一完整内容摘要分组，跳过空白和首尾带空白的摘要。剩余照片按 ID 排序，对 64 位感知哈希逐组比较，仅加入与每个成员汉明距离均不超过 4 的首个组。单项不成组，同一项不会跨组。阈值是样例规则，最坏二次复杂度，仅供小批量预览。优先收藏，再优先确有编辑的照片（`isEdited`）。已编辑的按 `editDate` 从新到旧，未编辑的忽略该时间。再按拍摄时间 `creationDate` 从新到旧，两类时间均为已知优先、同为缺失时比较下一项，最后按稳定 ID 升序。像素数只作为快照属性。相似不证明重复，摘要也须由适配器确保算法和资源范围一致。
-- **联系人**。`ContactMatching` 仅去除空格、括号和连字符，保留前导加号，要求完整的 7 至 15 位 ASCII 数字，不推断国家码，不按姓名、尾号或空号码匹配。同号只产生候选，多个号码不传递合并。整组须为同一非空容器的可写记录，跨容器、只读或容器不明时不产生该候选。展示值先去首尾空白再取并集，姓名和单位冲突并列呈现，`records` 保留完整输入原值。共用电话仍须人工判断。
+- **联系人**。`ContactMatching` 仅去除空格、括号和连字符，保留前导加号，要求完整的 7 至 15 位 ASCII 数字，不推断国家码，不按姓名、尾号或空号码匹配。同号只产生候选，多个号码不传递合并。整组须为同一非空容器内允许尝试更新的原始记录，跨容器、已知只读或受管、容器不明时不产生该候选。展示值先去首尾空白再取并集，姓名和单位冲突并列呈现，`records` 保留完整输入原值。共用电话仍须人工判断。
 
 ### 批量删除复核（GEN-01/02/03/06、PH-07/08）
 
@@ -73,20 +80,34 @@
 6. 单独对比、请求移入、重读两项、确认。500 MB 门槛按原件判断。失去前台即撤销未提交的删除确认。提交前再验两份资产与可见范围，`PhotoCommit` 和 `ConversionReview` 共同放行才提交唯一原件。只有系统确认移入才结算历史。版本 1 增加可选 `copyBytes`，已知原件量保留，本机预计净省最小为零。实际差值从导出前量到删除后，允许为零或负。
 7. 只清扫本次普通文件，已移走视为完成。分开报告原件状态、清扫及持久化错误。每次进程启动至多清扫一次专属目录的 UUID 文件，读取上次日志并在总览提示，缺少写入或移入回执按未知处理。启动不请求照片权限，不续写、不续删。
 
-### 联系人、日历和短信（仅 CleanerCore）
+### 通讯录、日历的用户备份
 
-- **Contacts**。获得授权后以 `unifyResults = false` 获取原始记录。不同候选可能重叠，例如 A/B 和 B/C，故每次合并前都要逐个重读、重新核对容器、可写性、字段和授权，不能复用第一次合并前的快照。用 [CNContactVCardSerialization](https://developer.apple.com/documentation/contacts/cncontactvcardserialization) 导出 `.vcf` 到用户选择的位置，回读核验数量与关键字段。匹配投影不用于覆盖源记录。保留标签、多值字段及未建模内容，备份不完整、字段无法保留或冲突未决时停止。确认合并预览后再写入并回读，不自动删除来源。自签不读取或备份备注，明确提醒用户手动核对来源。
-- **EventKit**。iOS 16 按事件类型申请访问，iOS 17 起读取已有事件须按 [EventKit 授权变更](https://developer.apple.com/documentation/technotes/tn3153-adopting-api-changes-for-eventkit-in-ios-macos-and-watchos) 申请完整访问。订阅日历或 `allowsContentModifications == false` 的日历只读，提示在系统日历中自行管理。按时区和结束时间筛选已过期日程，区分全天事件与重复事件的单次实例，禁止隐式改动整个系列。
-- **接口边界**。联系人通过 `ContactMergeSession` 逐候选复核，真实 vCard 序列化和身份映射由后续平台层提供。日历通过 `CalendarBatchStore` 模拟独占事件库。先生成 JSON 和按单次实例导出的 ICS，分别按原始字节读回复核。重复规则单列为注记，不恢复整个系列。失败后 reset 并重取，提交抛错时结果未知，重取状态与错误分别报告。主 App 不接入联系人和日历。
+用户在系统「文件」中选择目录。`BackupDirectory` 只保留本次 URL，逐次开启和释放[安全作用域](https://developer.apple.com/documentation/uikit/providing-access-to-directories)，用 `NSFileCoordinator` 核对实际目的地。用目录描述符和独占创建写入新文件，拒绝覆盖和链接。关闭后重新打开，核对普通文件身份、长度及版本。单份超过 128 MiB 时停止核验和提交，以限制替换文件造成的内存占用。取消或失败不会自动删除用户目录中的文件，可能留下不完整备份。备份含个人信息，云端位置会按文件提供方的规则同步，用户负责保管。保护等级及排除系统备份的约束只适用于 App 私有日志。
+
+### 通讯录（CT-01～07）
+
+1. 只在用户主动请求时访问 Contacts。iOS 18 起区分有限访问。以 `unifyResults = false` 枚举可见原始 ID 和空卡。用[系统默认新建容器的标识](https://developer.apple.com/documentation/contacts/cncontactstore/defaultcontaineridentifier())唯一匹配实际容器，类型限本机或 [CardDAV](https://developer.apple.com/documentation/contacts/cncontainertype/carddav)，后者包括 iCloud 等服务。必须能读到变更令牌。默认标识或类型、可见集合、权限、版本变化都会使旧计划失效。不按名称猜测账户，排除非默认、Exchange、目录、未知来源及已知只读或受管记录。[CNContainer](https://developer.apple.com/documentation/contacts/cncontainer) 不提供可靠的逐账户受管或可写标志。成为候选不保证可写，系统或服务器仍可能拒绝目标更新。确认页提示 iCloud 同步和延迟，回执不明不重试。空卡只提示自行核对。
+2. 用户选参与人后，按白名单字段构造脱离数据库的副本。仅在副本上检查 [vCard 所需键](https://developer.apple.com/documentation/contacts/cncontactvcardserialization/descriptorforrequiredkeys())，不向数据库请求备注键或不透明的序列化描述符。逐张用系统序列化器导出，拒绝含备注的输出。一次性 UID 绑定原卡及序列化字节，顺序不作凭证。回读时逐张解码，复核数量、标识、字段、标签和多值次数。照片、复合字段或自定义标签无法无损往返时不放行。
+3. 备份通过后选择目标，逐项选择保留或写入。`ContactMergeSession` 每次只放行一组，提交前重新核对实际文件、可见集合、容器、版本及重叠分组。仅在最新原始目标的可变副本上更新用户确认的字段，禁止删除联系人。已有电话和邮箱按规范化值去重，来源原标签仍保留。写后以新读取核对目标和全部来源。已包含的对不再建议追加，已核实的冲突选择另以受完整保护的加盐版本摘要对识别。Contacts 无公开的原子版本比较写入，最后复核和提交之间仍有并发变更窗口，回读不可证实时保留待核对。
+
+### 过期日程（CA-01～06）
+
+1. 用户主动点击后，iOS 16 按事件类型申请访问，iOS 17 起按 [EventKit 授权变更](https://developer.apple.com/documentation/technotes/tn3153-adopting-api-changes-for-eventkit-in-ios-macos-and-watchos) 申请完全访问。仅添加不调用查询和删除。排除不可写、订阅、生日和节假日日历。用设备时区的日历运算倒推四年、90 或 180 天，按结束时刻严格小于截止值筛选，无结束时刻用开始时刻。全天取排他结束日零点，浮动时区按本机解释。实例由日历、项目标识和[原始发生时间](https://developer.apple.com/documentation/eventkit/ekevent/occurrencedate)区分。邀请单列、手选，均零预选。
+2. 确认、二次确认后先落日志，再写 JSON 和单次事件 ICS。逐份按实际文件字节核验。ICS 使用新 UID、UTC 或浮动时间或全天日期，转义文本并按 UTF-8 字节折行。重复规则仅存注记，不能无损表示的提醒或时间阻断提交。原生导入只能尽力恢复单次日程，不恢复原标识、系列、参会人。App 不自动导入。
+3. 独占事件库，复核范围、权限、可写性和事件内容后，仅用 `.thisEvent` 逐条暂存。无法证明保全系列例外，禁止选择以后所有实例。暂存前及全部暂存后都从所选目录重新读回并核对两份备份，提交前用独立读库再核对日程，全批只提交一次。失败、取消和成功均 [reset](https://developer.apple.com/documentation/eventkit/ekeventstore/reset()) 后丢弃旧对象并重查。reset 不撤销已提交更改。回执不明、日历不可见或同日历未选实例同时消失时不能据缺失判成功。EventKit 不提供跨库原子比较与提交，仍需真机验证账户同步和例外实例。
+
+4. R-04 沿用确认时按实例标识固定的顺序，序号从 1 开始。两份 `Calendar-<批次号>` 文件中，JSON 的 `entries[].number` 对应每个 VEVENT 的 `X-CLEANER-NUMBER`，批次号对应 `X-CLEANER-BATCH`。首次双文件读回核验通过后，将两份文件各自的 SHA-256 按 JSON、ICS 顺序拼接并再做 SHA-256，只把这个摘要追加到完整保护的待核对日志。持久化失败不暂存。重启后用户可在总览重选原文件夹，重新核对两个文件的摘要、批次号、顺序、逐项实例和日历的加盐摘要，只在内存中显示截短的标题、开始时间和原定时间。不查询日历、不续删。旧日志或尚未绑定摘要的批次保留原序号与状态，只提供手动对照。
+
+### 短信（仅 CleanerCore）
 - **离线短信**。`MessageFilter` 仅分类调用方传入的一条陌生号码新消息。发件人白名单优先，其次为黑名单、用户关键词和高危、赌博、营销预设。反诈提醒豁免预设。无网络、无内容存档、无系统扩展，主 App 不处理短信。
 
-### 授权文件夹清理（FS-01～07、GEN-01/05）
+### 授权文件夹（FS-01～07、GEN-01/05）
 
 1. 通过[系统目录选择器](https://developer.apple.com/documentation/uikit/providing-access-to-directories)获得安全作用域 URL。在沙盒 Application Support 中以完整文件保护保存最小书签并排除系统备份。解析用 [withoutImplicitStartAccessing](https://developer.apple.com/documentation/foundation/nsurl/bookmarkresolutionoptions/withoutimplicitstartaccessing)，过期、解析失败、开启访问失败或撤权都要求重选。每次成功开启后以 defer 释放，覆盖整个后台 actor 调用。不保存路径兜底。[隐私清单](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons)按用户选择文件元数据声明 3B52.1。
 2. `NSFileCoordinator` [只协调可立即取得的元数据](https://developer.apple.com/documentation/foundation/nsfilecoordinator/readingoptions/immediatelyavailablemetadataonly)时枚举目录。原始组件、规范化结果和根必须一致。根使用 O_NOFOLLOW_ANY，子目录通过 openat 逐层禁用链接，末项用 fstatat 不跟随链接，跳过隐藏项、硬链接及特殊文件。iCloud 未下载项或无内容占位只展示。只有可核实在本机的同大小项才申请协调读取，按 256 KiB 分块算 SHA-256，检查长度及读前、读后身份版本。任一读取无法核实即停止本轮扫描。
 3. 两个列表共用按身份去重的手选集合。确认页按本批顺序列出相对路径。复核时重扫并重建整个目录快照、摘要分组及计划。选中或未选文件导致快照不符时，整批不写入，提示重新扫描并确认。授权和协调失败另行提示。确认绑定本次授权、选择与整组凭证。切后台取消，后续不能沿用旧确认。最多 500 项，20 项或 500 MB 要再次确认。
 4. 在协调删除回调内重查实际 URL、各级目录身份、普通文件类型、资源标识、设备号与 inode、创建和修改时间、状态变更时间、大小与云端状态。父目录由文件描述符固定，末次检查不跟随符号链接。`unlinkat(fd, name, 0)` 的 `flags = 0` 禁止删除目录，不递归，也不跟随末级链接。末次检查与系统调用之间仍有极窄的 TOCTOU 窗口。有目录写权限且不参与文件协调的进程可在其间换入同名普通文件，导致误删换入的文件。
-5. 首项删除前，在版本 1 存档的可选 `folderLog` 中原子写入本批 UUID、前测和按确认及执行顺序排列的全部相对路径与初始状态。每项先预写「状态未知」，再执行并保存回执，任一步失败即停。含中断日志的存档在 iOS 上使用完整文件保护，所在目录排除系统备份。日志不含授权根绝对路径或书签。路径仅用于本机人工核对，不用于恢复授权、访问文件或续删。
+5. 首项删除前，在 `folder.json` 中原子写入本批 UUID、前测和按确认及执行顺序排列的全部相对路径与初始状态。每项先预写「状态未知」，再执行并保存回执，任一步失败即停。日志不含授权根绝对路径或书签。路径仅用于本机人工核对，不用于恢复授权、访问文件或续删。
 6. 后测或结算失败时保留最后可靠日志。重启后，空间总览按序号、状态和相对路径逐项展示，转义换行、双向控制符和反斜杠。旧日志缺少路径时明确标注文件名无法还原。核对前阻止新批次，未知项不计成功。点击「已核对」并保存成功后清除该批日志，不补记空间记录。清除失败时保留提示和阻断。正常结算只对确有已删除项且前后测可比的批次生成空间对比，保留部分完成和真实有符号差值。长期记录中的 `files` 只保留匿名状态和测量信息。
 
 ## 手动缓存向导（已接入）
@@ -107,7 +128,7 @@
 
 ## 工程、签名和裁剪
 
-根目录 [project.yml](../project.yml) 是 [XcodeGen 工程定义](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md)。`xcodegen generate --spec project.yml` 生成 `iPhoneCleaner.xcodeproj` 和同名 scheme。主 App 链接本地 CleanerCore，构建设置中的相册用途说明与 `Config/Info.plist` 的有限授权提示开关合入最终 Info.plist。Debug 和 Release 共用 `Config/App.xcconfig`，可选的 `Config/App.local.xcconfig` 在末尾覆盖示例 Bundle ID，重生成工程不丢失。Linux 核对主 target 和负例，手动验包检查最终用途说明非空。
+根目录 [project.yml](../project.yml) 是 [XcodeGen 工程定义](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md)。`xcodegen generate --spec project.yml` 生成 `iPhoneCleaner.xcodeproj` 和同名 scheme。主 App 链接本地 CleanerCore，构建设置中的两项相册、通讯录、两项日历用途说明与 `Config/Info.plist` 的有限授权提示开关合入最终 Info.plist。Debug 和 Release 共用 `Config/App.xcconfig`，可选的 `Config/App.local.xcconfig` 在末尾覆盖示例 Bundle ID，重生成工程不丢失。Linux 对照五条原文，拒绝配置或资源覆盖以及仅添加日历、提醒事项旧版访问和完全访问三项用途键。手动验包复核最终五键原文与禁键，逐字节对比 ZIP 内的 Info.plist、隐私清单和可执行文件。
 
 默认只构建主 App，零扩展，不额外消耗 App ID。若将来需要[陌生号码短信过滤](https://developer.apple.com/documentation/identitylookup/sms-and-mms-message-filtering)，另建可选 XcodeGen 规格，单独声明实现 `ILMessageFilterExtension` 的扩展 target、独立 Bundle ID、签名及嵌入依赖。只在选择该规格时构建并嵌入，默认规格不引用扩展。该机制针对未知发件人的 SMS/MMS，不能读取历史短信、清理收件箱或处理 iMessage。
 

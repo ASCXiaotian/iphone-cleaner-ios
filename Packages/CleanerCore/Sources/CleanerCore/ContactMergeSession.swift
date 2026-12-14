@@ -45,10 +45,7 @@ public final class ContactMergeSession {
         let preview = plan.preview
         guard let read, read.sequence > lastRead, read.sequence > preview.sequence
         else { throw ContactMergeError.staleRead }
-        let current = try ContactMergePreview(read: read, selectedIDs: plan.cards.map(\.id),
-                                              targetID: preview.target.card.id)
-        guard preview.authorization == current.authorization, preview.target == current.target,
-              preview.sources == current.sources else { throw ContactMergeError.changed }
+        try preview.participants.validate(read)
         lastRead = read.sequence
     }
 
@@ -64,10 +61,9 @@ public final class ContactMergeSession {
     /// 导出失败传 nil。必须从用户选定的实际文件独立解码，无法证明身份时传 nil，禁止按下标猜测。
     public func verifyBackup(savedTo: String?, readFrom: String?, cards: [ContactCard]?) throws {
         guard case let .exporting(plan) = takeStep() else { throw ContactMergeError.wrongStep }
-        guard savedTo == plan.userSelectedVCF, readFrom == savedTo, let cards,
-              cards.count == plan.participantCount,
-              cards.sorted(by: { $0.id < $1.id }) == plan.cards.sorted(by: { $0.id < $1.id })
+        guard savedTo == plan.userSelectedVCF, readFrom == savedTo, let cards
         else { throw ContactMergeError.invalidBackup }
+        try plan.preview.participants.verify(cards)
         phase = .backedUp(plan)
     }
 

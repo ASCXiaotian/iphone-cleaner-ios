@@ -32,6 +32,9 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/PhotoBridge.h
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 用于查找截图、录屏、大视频、相似照片，以及可能模糊或过暗的照片，并把你确认过的项目移入「最近删除」。压缩或导出静态图时，会把新文件写回你的相册。不会上传照片。
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 用于把你确认过的压缩视频或静态图保存到相册。不会上传照片。
+        INFOPLIST_KEY_NSContactsUsageDescription: 用于找出重复联系人，以及缺少姓名、电话和邮箱的联系人。只把你确认的字段写入你选定的联系人。不会删除联系人，也不会上传通讯录。
+        INFOPLIST_KEY_NSCalendarsUsageDescription: 用于找出你可以清理的过期日程，并在你确认后删除。不会上传日历。
+        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: 用于找出你可以清理的过期日程，并在你确认后删除。需要完全访问才能读取和删除。不会上传日历。
         INFOPLIST_KEY_CFBundleDisplayName: 空间清理
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
