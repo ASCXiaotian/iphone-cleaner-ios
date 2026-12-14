@@ -3,13 +3,34 @@ import Photos
 import Vision
 
 enum PhotoMode: String, CaseIterable, Identifiable {
-    case screenshots, videos, similar
+    case screenshots, videos, recordings, blurry, dark, similar
     var id: Self { self }
     var source: MeasurementSource {
         switch self {
         case .screenshots: return .screenshots
         case .videos: return .largeVideos
+        case .recordings: return .screenRecordings
+        case .blurry: return .blurryPhotos
+        case .dark: return .darkPhotos
         case .similar: return .similarPhotos
+        }
+    }
+    var list: DeletionReview.ListKind? {
+        switch self {
+        case .screenshots: return .screenshots
+        case .videos: return .largeVideos
+        case .recordings: return .screenRecordings
+        case .blurry: return .blurryPhotos
+        case .dark: return .darkPhotos
+        case .similar: return nil
+        }
+    }
+    var isVideo: Bool { list?.mediaKind == .video }
+    var filter: PhotoQuality.Filter? {
+        switch self {
+        case .blurry: return .blurry
+        case .dark: return .dark
+        default: return nil
         }
     }
     var title: String { source.title }
@@ -17,11 +38,12 @@ enum PhotoMode: String, CaseIterable, Identifiable {
 
 enum PhotoFailure: Error { case changed, unavailable, duplicate }
 
-struct PhotoRow: Identifiable {
+struct PhotoRow: Identifiable, Equatable {
     let item: MediaItem
     let width: Int
     let height: Int
     let duration: TimeInterval
+    let quality: PhotoQuality?
     var id: String { item.id }
 }
 
@@ -43,12 +65,13 @@ struct PhotoScan {
 
     func review(_ ids: Set<String>, at date: Date) throws -> DeletionReview {
         let scope = revision.uuidString + (limited ? "-limited" : "-full")
-        if mode == .similar {
+        guard let list = mode.list else {
             return try DeletionReview(groups: groups, selectedIDs: Array(ids), referenceDate: date,
                                       authorizationRevision: scope)
         }
-        return try DeletionReview(list: mode == .videos ? .largeVideos : .screenshots,
-                                  items: rows.values.map(\.item), selectedIDs: Array(ids),
+        // rows 还包含筛掉的输入，只有实际展示的候选能进入计划。复核取重读后的值。
+        return try DeletionReview(list: list, items: orderedRows.compactMap { rows[$0.id]?.item },
+                                  selectedIDs: Array(ids),
                                   referenceDate: date, authorizationRevision: scope)
     }
 }
@@ -101,7 +124,7 @@ struct PhotoScanner: PhotoReading {
                 result = PHAsset.fetchAssets(with: .image, options: options)
             }
         } else {
-            result = PHAsset.fetchAssets(with: mode == .videos ? .video : .image, options: options)
+            result = PHAsset.fetchAssets(with: mode.isVideo ? .video : .image, options: options)
         }
         var indexes: [String: Int] = [:]
         var keys: [MediaItem] = []
@@ -109,10 +132,14 @@ struct PhotoScanner: PhotoReading {
             try Task.checkCancellation()
             try autoreleasepool {
                 let asset = result.object(at: index)
+                if mode == .recordings {
+                    guard asset.mediaType == .video, asset.mediaSubtypes.contains(.videoScreenRecording) else { return }
+                }
                 if mode == .screenshots {
                     guard asset.mediaType == .image, asset.mediaSubtypes.contains(.photoScreenshot),
                           !asset.mediaSubtypes.contains(.photoLive) else { return }
                 }
+                guard asset.creationDate?.timeIntervalSinceReferenceDate.isFinite != false else { return }
                 let id = asset.localIdentifier
                 guard visible.contains(id) else { throw PhotoFailure.changed }
                 guard indexes.updateValue(index, forKey: id) == nil else { throw PhotoFailure.duplicate }
@@ -136,20 +163,28 @@ struct PhotoScanner: PhotoReading {
     }
 
     private func row(_ asset: PHAsset, mode: PhotoMode,
-                     knownLocation: MediaItem.Location? = nil) async -> PhotoRow? {
+                     knownLocation: MediaItem.Location? = nil, knownQuality: PhotoQuality? = nil) async -> PhotoRow? {
         guard asset.sourceType == .typeUserLibrary, !asset.isHidden, asset.canPerform(.delete),
-              asset.mediaType == (mode == .videos ? .video : .image),
+              asset.mediaType == (mode.isVideo ? .video : .image),
+              mode != .recordings || asset.mediaSubtypes.contains(.videoScreenRecording),
               asset.duration.isFinite, asset.duration >= 0 else { return nil }
         let resources = PHAssetResource.assetResources(for: asset)
-        let indexes = PhotoFacts.originals(resources.map(Self.role), video: mode == .videos,
+        let indexes = PhotoFacts.originals(resources.map(Self.role), video: mode.isVideo,
                                             live: asset.mediaSubtypes.contains(.photoLive))
         let sizes = resources.map { PhotoFacts.bytes(CleanerResourceSize($0)) }
         let bytes = indexes.flatMap { values in PhotoFacts.total(values.map { sizes[$0] }) }
         let location: MediaItem.Location
+        let quality: PhotoQuality?
         if let knownLocation {
             location = knownLocation
+            quality = knownQuality
         } else {
-            location = await OfflineMedia.location(asset, singleOriginal: indexes?.count == 1)
+            quality = mode.filter == nil ? nil : await OfflineMedia.quality(asset)
+            if let filter = mode.filter, quality.flatMap(filter.score) == nil {
+                location = .unknown
+            } else {
+                location = await OfflineMedia.location(asset, singleOriginal: indexes?.count == 1)
+            }
         }
         // 公开元数据组成可重读版本。保留每个资源的角色及缺失位，不能只比总字节。
         let parts = resources.indices.map { i -> String in
@@ -165,13 +200,14 @@ struct PhotoScanner: PhotoReading {
         let (pixels, overflow) = UInt64(clamping: asset.pixelWidth)
             .multipliedReportingOverflow(by: UInt64(clamping: asset.pixelHeight))
         guard !overflow else { return nil }
-        let item = MediaItem(id: asset.localIdentifier, kind: mode == .videos ? .video : .photo,
+        let item = MediaItem(id: asset.localIdentifier, kind: mode.isVideo ? .video : .photo,
                              isFavorite: asset.isFavorite, isEdited: asset.hasAdjustments,
                              editDate: edit, creationDate: asset.creationDate,
                              pixelCount: pixels,
                              source: .unclassifiedLibrary, canDelete: true, version: version,
                              sizeBytes: bytes, location: location, visionCandidate: mode == .similar)
-        return PhotoRow(item: item, width: asset.pixelWidth, height: asset.pixelHeight, duration: asset.duration)
+        return PhotoRow(item: item, width: asset.pixelWidth, height: asset.pixelHeight,
+                        duration: asset.duration, quality: quality)
     }
 
     func scan(_ mode: PhotoMode, revision: UUID, limited: Bool,
@@ -219,9 +255,16 @@ struct PhotoScanner: PhotoReading {
             scan.excluded += batch.count - rows.count
             await progress(scan.processed, ids.count)
         }
-        scan.orderedRows = ids.compactMap { scan.rows[$0] }
-        if mode != .similar {
-            scan.bySize = scan.orderedRows.sorted { PhotoFacts.larger($0.item, $1.item) }
+        if let filter = mode.filter {
+            let measured = scan.rows.compactMapValues(\.quality)
+            scan.skipped = scan.rows.count - measured.count
+            let candidates = try filter.candidates(scan.rows.values.map(\.item), measured: measured)
+            scan.orderedRows = candidates.compactMap { scan.rows[$0.id] }
+        } else {
+            scan.orderedRows = ids.compactMap { scan.rows[$0] }
+            if mode != .similar {
+                scan.bySize = scan.orderedRows.sorted { PhotoFacts.larger($0.item, $1.item) }
+            }
         }
         scan.estimate = try? PhotoEstimate(scan.orderedRows.map(\.item))
         return scan
@@ -230,14 +273,16 @@ struct PhotoScanner: PhotoReading {
     func check(_ scan: PhotoScan, ids: Set<String>, date: Date) async throws -> PhotoCheck {
         // 复查所有候选的原件位置，包括未选中项。耗时请求结束后再取最新元数据与提交对象。
         let candidates = try scan.review(ids, at: date).candidates
+        // 缩略图可用性也会变化。重算所有已处理的合格输入，防止漏掉新入选项。
+        let inputs = scan.mode.filter == nil ? candidates.map(\.id) : Array(scan.rows.keys)
         let options = PHFetchOptions()
         options.includeAllBurstAssets = true
-        let current = PHAsset.fetchAssets(withLocalIdentifiers: candidates.map(\.id), options: options)
-        guard current.count == candidates.count else { throw PhotoFailure.changed }
+        let current = PHAsset.fetchAssets(withLocalIdentifiers: inputs, options: options)
+        guard current.count == inputs.count else { throw PhotoFailure.changed }
         for index in 0..<current.count {
             try Task.checkCancellation()
             let asset = current.object(at: index)
-            guard let fresh = await row(asset, mode: scan.mode), fresh.item == scan.rows[fresh.id]?.item
+            guard let fresh = await row(asset, mode: scan.mode), fresh == scan.rows[fresh.id]
             else { throw PhotoFailure.changed }
         }
         let latest = try catalog(scan.mode, limited: scan.limited)
@@ -248,8 +293,9 @@ struct PhotoScanner: PhotoReading {
             try Task.checkCancellation()
             let asset = try latest.asset(id)
             let prior = scan.rows[id]
-            let fresh = await row(asset, mode: scan.mode, knownLocation: prior?.item.location ?? .unknown)
-            guard fresh?.item == prior?.item else { throw PhotoFailure.changed }
+            let fresh = await row(asset, mode: scan.mode, knownLocation: prior?.item.location ?? .unknown,
+                                  knownQuality: prior?.quality)
+            guard fresh == prior else { throw PhotoFailure.changed }
             refreshed.rows[id] = fresh
             if ids.contains(id), fresh != nil { targets.append(asset) }
         }

@@ -7,6 +7,9 @@ private extension PhotoMode {
         switch self {
         case .screenshots: return "iphone"
         case .videos: return "video"
+        case .recordings: return "record.circle"
+        case .blurry: return "camera.filters"
+        case .dark: return "moon"
         case .similar: return "square.on.square"
         }
     }
@@ -14,6 +17,9 @@ private extension PhotoMode {
         switch self {
         case .screenshots: return "没有发现截图。"
         case .videos: return "没有发现视频。"
+        case .recordings: return "没有发现系统标记的录屏。"
+        case .blurry: return "没有发现疑似模糊的照片。"
+        case .dark: return "没有发现疑似过暗的照片。"
         case .similar: return "没有发现相似照片。"
         }
     }
@@ -118,7 +124,7 @@ private struct PhotoPermission: View {
         Section {
             switch photos.access {
             case .undecided:
-                Text("扫描只读，用于查找截图、大视频和相似照片。照片不会上传。需要读写权限，只有你勾选并确认后才会移入「最近删除」。")
+                Text("扫描只读，用于查找截图、视频、录屏及相似、模糊或过暗的照片。照片不会上传。需要读写权限，只有你勾选并确认后才会移入「最近删除」。")
                 Button("允许访问照片") { photos.authorize() }.disabled(photos.requesting)
             case .restricted, .denied:
                 Text(photos.access == .denied ? "未允许访问，无法列出照片。" : "当前设备限制了照片访问，无法列出照片。")
@@ -199,6 +205,13 @@ private struct PhotoPage: View {
             if mode == .similar {
                 Text("Vision 仅比较按拍摄时间相邻的每批最多 32 张本机缩略图。跨批可能漏分，相似不代表相同。")
                     .font(.footnote).foregroundStyle(.secondary)
+            } else if mode.filter != nil {
+                Text("基于本地缩略图离线辅助筛选，仅作参考。纯色或夜景也可能入选，请逐张核对。")
+                Text(mode == .blurry ? "清晰度从低到高，分数相同时新照片优先。" : "亮度从低到高，分数相同时新照片优先。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if mode.isVideo {
+                Text("大视频包含录屏，两处体积不能相加。录屏仅列系统标记的视频，导入或转码后可能漏检。按体积排序时，大小未知的项目排在最后。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -208,15 +221,17 @@ private struct PhotoPage: View {
             if scan.partial { Text("扫描未完成，仅显示已完成的批次。") }
             if scan.excluded > 0 { Text("已排除 \(scan.excluded) 项不可删、共享相簿或来源不符的项目。") }
             if scan.skipped > 0 { Text("\(scan.skipped) 项缩略图、特征或比较不可用，包括可能仅在云端的照片。") }
-            if !scan.partial && !photos.limitedEmpty && (mode == .similar ? scan.groups.isEmpty : scan.rows.isEmpty) {
+            if !scan.partial && !photos.limitedEmpty && (mode == .similar ? scan.groups.isEmpty : scan.orderedRows.isEmpty) {
                 Text(mode.empty)
             }
-            if mode == .screenshots && !scan.rows.isEmpty {
+            if (mode == .screenshots || mode == .recordings) && !scan.orderedRows.isEmpty {
                 Picker("排序", selection: $sizeFirst) {
                     Text("最新拍摄").tag(false)
                     Text("体积最大").tag(true)
                 }
                 .pickerStyle(.segmented)
+            }
+            if mode == .screenshots && !scan.rows.isEmpty {
                 Button(photos.selection.count == scan.rows.count ? "取消全选" : "全选截图") {
                     photos.select(photos.selection.count == scan.rows.count ? [] : Set(scan.rows.keys))
                 }
@@ -235,7 +250,7 @@ private struct PhotoPage: View {
                 }
             }
         } else {
-            ForEach(mode == .videos || sizeFirst ? scan.bySize : scan.orderedRows) { row in
+            ForEach(mode == .videos || (mode.filter == nil && sizeFirst) ? scan.bySize : scan.orderedRows) { row in
                 selectable(row, recommended: false)
             }
         }
@@ -313,7 +328,7 @@ struct PhotoDetail: View {
                 }
                 Text("\(row.width) × \(row.height)").foregroundStyle(.secondary)
                 if row.item.kind == .video {
-                    Text("时长 " + Duration.seconds(row.duration).formatted(.time(pattern: .minuteSecond)))
+                    Text("时长 " + PhotoFacts.duration(row.duration))
                 }
             }
             .font(.subheadline)

@@ -5,7 +5,16 @@ public struct DeletionReview: Equatable {
     public static let batchLimit = 500
     public static let initialSelection: [String] = []
 
-    public enum ListKind: Equatable { case screenshots, largeVideos }
+    public enum ListKind: Equatable {
+        case screenshots, largeVideos, screenRecordings, blurryPhotos, darkPhotos
+
+        public var mediaKind: MediaItem.Kind {
+            switch self {
+            case .largeVideos, .screenRecordings: return .video
+            case .screenshots, .blurryPhotos, .darkPhotos: return .photo
+            }
+        }
+    }
 
     public enum Rejection: Error {
         case emptySelection
@@ -59,7 +68,7 @@ public struct DeletionReview: Equatable {
     /// 非分组扫描不接收分组器的摘要或感知哈希，避免展平整组后跳过逐组确认。
     public init(list: ListKind, items: [MediaItem], selectedIDs: [String],
                 referenceDate: Date, authorizationRevision: String) throws {
-        let kind: MediaItem.Kind = list == .screenshots ? .photo : .video
+        let kind = list.mediaKind
         guard items.allSatisfy({ $0.kind == kind && !$0.visionCandidate && $0.fingerprint == nil && $0.visualHash == nil })
         else { throw Rejection.invalidCandidates }
         try self.init(items: items, groups: [], listKind: list, selectedIDs: selectedIDs,

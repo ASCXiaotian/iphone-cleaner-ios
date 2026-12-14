@@ -3,9 +3,14 @@ import Foundation
 /// 稳定的存储键与界面名称分开。手动测量没有可核实的删除项数或预计释放量。
 public enum MeasurementSource: String, Codable, Sendable {
     case overview, wechat, qq, douyin, rednote, safari
-    case screenshots, largeVideos, similarPhotos
+    case screenshots, largeVideos, similarPhotos, screenRecordings, blurryPhotos, darkPhotos
 
-    var isPhoto: Bool { self == .screenshots || self == .largeVideos || self == .similarPhotos }
+    var isPhoto: Bool {
+        switch self {
+        case .screenshots, .largeVideos, .similarPhotos, .screenRecordings, .blurryPhotos, .darkPhotos: return true
+        case .overview, .wechat, .qq, .douyin, .rednote, .safari: return false
+        }
+    }
 
     public var title: String {
         switch self {
@@ -18,6 +23,9 @@ public enum MeasurementSource: String, Codable, Sendable {
         case .screenshots: return "截图"
         case .largeVideos: return "大视频"
         case .similarPhotos: return "相似照片"
+        case .screenRecordings: return "录屏"
+        case .blurryPhotos: return "模糊照片"
+        case .darkPhotos: return "过暗照片"
         }
     }
 }
@@ -55,7 +63,13 @@ public struct SpaceRecord: Equatable, Identifiable, Codable, Sendable {
 
 /// PhotoKit 是整批原子提交。每个匿名目标共享同一结果，不推断中断时的完成数。
 public struct PhotoLog: Equatable, Codable, Sendable {
-    public enum Status: String, Codable, Sendable { case prepared, cancelled, failed, moved }
+    public enum Status: String, Codable, Sendable {
+        case prepared, cancelled, failed, moved
+
+        public func retrySelection(_ selected: Set<String>) -> Set<String> {
+            self == .cancelled || self == .failed ? selected : []
+        }
+    }
     public let start: PendingMeasurement
     public let estimate: PhotoEstimate
     public let targets: [String]

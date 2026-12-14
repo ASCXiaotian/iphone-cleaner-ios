@@ -52,6 +52,25 @@ final class PhotoHistoryTests: XCTestCase {
         XCTAssertThrowsError(try history.begin(.screenshots, before: sample(7)))
     }
 
+    func test_P0_GEN_07_S_08_newListsOnlyRecordActualMovesAndKeepFailedSelections() throws {
+        for (source, title): (MeasurementSource, String) in [(.screenRecordings, "录屏"),
+                                                            (.blurryPhotos, "模糊照片"), (.darkPhotos, "过暗照片")] {
+            var history = SpaceHistory()
+            XCTAssertEqual(source.title, title)
+            for status: PhotoLog.Status in [.cancelled, .failed, .moved] {
+                let id = UUID()
+                try prepare(&history, id: id, source: source)
+                let moved = status == .moved
+                try history.settlePhoto(id: id, status: status, after: moved ? sample(3, 49) : nil)
+                history = try reload(history)
+                XCTAssertEqual(status.retrySelection(["a", "b"]), moved ? [] : ["a", "b"])
+                XCTAssertEqual(history.records.map(\.start.source), moved ? [source] : [])
+                XCTAssertEqual(history.records.map(\.change), moved ? [-1] : [])
+                XCTAssertEqual(history.photoLog?.status, moved ? nil : status)
+            }
+        }
+    }
+
     func test_P0_GEN_07_noSampleFailureAndDenialNeverManufactureSpace() throws {
         var history = SpaceHistory()
         for status: PhotoLog.Status in [.cancelled, .failed, .moved] {

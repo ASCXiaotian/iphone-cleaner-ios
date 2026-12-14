@@ -1,6 +1,6 @@
 # Phase 1 架构
 
-原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.1 Slice 2 在容量、手动测量和五份缓存向导上加入 PhotoKit、Vision 和三类相册复核。默认零扩展。
+原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.2 Slice 1 提供容量、手动测量、五份缓存向导和六类相册复核。默认零扩展。
 
 ## 分层与数据流
 
@@ -41,9 +41,9 @@
 
 ### 批量删除复核（GEN-01/02/03/06、PH-07/08）
 
-截图、大视频列表与相似照片分组是独立入口。从列表删除时，即使所选项目恰好覆盖某个相似组，也不触发整组确认，这是预期行为。从分组入口手动全选时仍须逐组二次确认。
+截图、大视频、录屏、模糊和过暗照片列表与相似照片分组是独立入口。从列表删除时，即使所选项目恰好覆盖某个相似组，也不触发整组确认，这是预期行为。从分组入口手动全选时仍须逐组二次确认。
 
-1. 分组与不分组列表都零预选。截图和大视频通过 `DeletionReview(list:items:…)` 传入对应媒体类型的原始扫描列表，不接受带分组摘要或感知哈希的成员。分组必须走 `init(groups:…)`，不能拆组送进列表。两者共享私有校验入口，绑定列表种类、全部候选属性、分组与选择。拒绝无效或重复 ID、空选择、未知 ID 或超过 500 项。选中项须有有效版本、可删除且来源明确，共享相簿不得进入计划。共享图库会影响所有参与者。手选建议保留项后仍有其他成员时，无须整组确认。分批需逐批确认，下一批重读候选。
+1. 分组与不分组列表都零预选。五种列表通过 `DeletionReview(list:items:…)` 传入对应媒体类型的展示候选，不接受带分组摘要或感知哈希的成员。分组必须走 `init(groups:…)`，不能拆组送进列表。两者共享私有校验入口，绑定列表种类、全部候选属性、分组与选择。拒绝无效或重复 ID、空选择、未知 ID 或超过 500 项。选中项须有有效版本、可删除且来源明确，共享相簿不得进入计划。共享图库会影响所有参与者。手选建议保留项后仍有其他成员时，无须整组确认。分批需逐批确认，下一批重读候选。
 2. `summary` 只统计选中项目。收藏、共享图库、近 7 天分别计数，保护总数按项去重，保护提示不另弹窗。App 建立本批预览时从设备时钟注入固定的 `referenceDate`，按拍摄时间处于闭区间 [基准减 168 小时，基准] 判断近期，时间缺失或在未来不计入。复核沿用本批基准，新预览重新取时。
 3. 已知大小按字节相加，溢出时中止。未知大小单列数量，全未知时已知合计为 nil。确认页写明件数、约计大小、未知项、去向、同步影响、分类数量及整组风险。20 项或本机预计释放达 500,000,000 字节时增加一页确认。逐组确认仍然生效。
 4. 用户确认摘要后才记录普通快照。每个手动全选的组都在 `summary.fullGroups` 中，只有逐组点击「仍然全部移入」才调用 `confirmEntireGroup`，凭证绑定当时整批快照及该组。重读后用 `validate(confirmedReview:fullGroupConfirmations:)` 比较。成员、属性、资源版本、授权范围标识、选择或时间基准改变都使旧确认失效，包括同数量换项、追加整组。仅顺序变化不影响结果。缺失、重复或过期的整组凭证一律拒绝。
@@ -53,6 +53,8 @@
 
 ### 相册与媒体
 
+- **录屏**。在可见视频中只取带 [videoScreenRecording](https://developer.apple.com/documentation/photos/phassetmediasubtype/videoscreenrecording) 标记的项目，大视频仍保留全部视频。文件名、分辨率和时长都不能作为录屏证据。
+- **模糊与过暗**。串行请求禁联网缩略图，保持宽高比绘制到最长边 160 像素的灰度缓冲区。按水平与垂直相邻像素绝对差的均值 ≤ 3、平均亮度 ≤ 32 分别初筛，分数升序，同分新照片优先、缺日期排后、最后按 ID 升序。纯色和夜景可能误入，阈值待真机校准。只保留元数据和分数，无法评估则跳过。重读已扫描输入并重算分数，结果变化须重新确认。
 - [PhotoKit](https://developer.apple.com/documentation/photos/phauthorizationstatus) 使用读写授权状态，只遍历可见资源。按 [媒体子类型](https://developer.apple.com/documentation/photos/phassetmediasubtype) 区分截图、录屏和实况照片。按可核实的字节数降序列出大视频，未知大小单列。有限授权时标注「仅统计已授权的照片」。
 - **来源（PH-06/07）**。仅读取 [typeUserLibrary](https://developer.apple.com/documentation/photos/phassetsourcetype/typeuserlibrary) 且可删除、未隐藏的候选。[typeCloudShared](https://developer.apple.com/documentation/photos/phassetsourcetype/typecloudshared) 是共享相簿，连同无效、混合和同步来源一律排除。[PHAsset](https://developer.apple.com/documentation/photos/phasset) 没有公开可靠的逐项 iCloud 共享图库归属标志。当前将合法用户图库记作「归属未知」，纳入保护并提示可能影响所有参与者。对确定的共享图库，核心保留单独计数和成员风险提示。有限授权可通过[系统选择器](https://developer.apple.com/documentation/photos/phphotolibrary/presentlimitedlibrarypicker(from:completionhandler:))调整。
 - **资源大小（PH-04）**。唯一读取函数为 `App/PhotoBridge.m` 的 `CleanerResourceSize`。iOS 27 起 [Swift dataSize](https://developer.apple.com/documentation/photos/phassetresource/datasize-5lxva) 为 Int?，[Objective-C 声明](https://developer.apple.com/documentation/photos/phassetresource/datasize-6cf5k) 是可空 NSNumber。低版本 SDK 用相同公开签名及运行时检查，公开接口返回 nil 不降级。仅 iOS 16–18、26 等无该 API 的系统允许只读 KVC `fileSize`。实际 getter 存在、响应且签名符合才访问，另用 Objective-C 异常边界防止未定义键崩溃。该键未公开，随时可能失效。拒绝布尔、非整数、负数和超出 Int 的值。
@@ -60,6 +62,7 @@
 - **相似（PH-08）**。按拍摄时间降序和稳定 ID 划分最多 32 项一批。串行取最大 320 点目标缩略图，用 [Vision 特征](https://developer.apple.com/documentation/vision/analyzing-image-similarity-with-feature-print) 固定 revision 1 和 scaleFit，在批内按 ID 顺序加入每个成员距离均不超过 5 的第一组。阈值为初始保守经验值，需 M-06 真机校准。无全库距离矩阵，跨批可能漏分。取消保留已完成批次。跳过数包含无法取得特征或比较失败的项目。旧摘要和感知哈希路径保留给原有测试，不用于实际扫描。仅当 hasAdjustments 为真时，以 modificationDate 近似编辑时间。元数据变化也可能更新此时间，所有项目的修改时间均参与版本复核。
 
 ### 后续媒体能力（V0.2）
+- Slice 1 仅在 CleanerCore 实现 `ConversionReview`。平台须提供完整的轨道、元数据和身份版本证据，不能复用旧的判定。临时文件与相册回读分步核验，副本通过后仍须独立确认、双验和统一删除复核。提交后无系统回执记为结果未知，临时清理错误单列。尚无实际转换、写入或删除原件的调用。
 - Live Photo 静态化只新建静态资源，明确提示会丢失动态画面与声音。图像压缩使用 Image I/O，视频转码使用 [AVFoundation](https://developer.apple.com/documentation/avfoundation/avassetexportsession)。检查工作空间后写出新副本，待保存成功后按新 ID 回读，确认与原件不同、能解码或播放，核对尺寸、时长、声音、方向与预期大小。失败、取消、节省不足或无法核实都保留原件。
 - 核验副本后展示对比，删除原件需要另一次明确确认，并复核原件与新副本。分组删除也须逐组复核。仅此后可在 `PHPhotoLibrary.performChanges` 中调用 [PHAssetChangeRequest.deleteAssets](https://developer.apple.com/documentation/photos/phassetchangerequest)，尊重系统确认与回调。删除通常进入[最近删除](https://support.apple.com/zh-cn/104967)，iCloud 照片可能同步删除其他设备上的内容。不自动清空，不承诺即时释放或一定可恢复。
 
