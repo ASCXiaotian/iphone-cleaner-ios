@@ -16,7 +16,12 @@ swiftc -I "$host" -L "$host" -Xlinker -rpath -Xlinker "$host" \
 # 固定经验证的 native 构建方式，使用独立目录防止沿用旧 profdata。
 args=(--package-path Packages/CleanerCore --scratch-path "$work/build" --build-system native)
 swift test "${args[@]}" --enable-code-coverage 2>&1 | tee "$work/test.log"
-grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' "$work/test.log" || {
+# 仅认最外层 All tests 通过行紧随的总汇，不接受子套件、零测试或跳过。
+awk -v suite="Test Suite 'All tests' passed at " '
+  index($0, suite) == 1 { summaries++; line = NR + 1; next }
+  NR == line && /^[[:space:]]*Executed [1-9][0-9]* tests?, with 0 failures? \(0 unexpected\)/ { passed++ }
+  END { exit !(summaries == 1 && passed == 1) }
+' "$work/test.log" || {
   echo "未找到非零且通过的 XCTest 汇总" >&2
   exit 1
 }
@@ -27,3 +32,12 @@ test -x "$binary"
 test -s "$profile"
 llvm-cov export -summary-only "$binary" -instr-profile="$profile" > "$work/coverage.json"
 "$work/verify" "$work/coverage.json"
+
+# Linux 只能解析 SwiftUI 语法。另编译不依赖 Apple SDK 的实际存档适配器。
+swiftc -frontend -parse App/*.swift
+swiftc -emit-library -emit-module -module-name CleanerCore \
+  Packages/CleanerCore/Sources/CleanerCore/*.swift \
+  -emit-module-path "$work/CleanerCore.swiftmodule" -o "$work/libCleanerCore.so"
+swiftc -parse-as-library -I "$work" -L "$work" -lCleanerCore -Xlinker -rpath -Xlinker "$work" \
+  App/HistoryFile.swift App/MeasurementService.swift Scripts/VerifyMeasurements.swift -o "$work/measurements"
+"$work/measurements"

@@ -3,12 +3,16 @@ import Foundation
 /// 一个批次的不可变快照。确认后用最新元数据重建，保留本批的时间基准。
 public struct DeletionReview: Equatable {
     public static let batchLimit = 500
+    public static let initialSelection: [String] = []
+
+    public enum ListKind: Equatable { case screenshots, largeVideos }
 
     public enum Rejection: Error {
         case emptySelection
         case unknownItem
         case batchTooLarge
         case ineligibleItem
+        case invalidCandidates
         case sizeOverflow
         case missingConfirmation
         case changedSinceConfirmation
@@ -33,6 +37,8 @@ public struct DeletionReview: Equatable {
     }
 
     public let groups: [MediaGroup]
+    public let listKind: ListKind?
+    public let candidates: [MediaItem]
     public let selectedIDs: Set<String>
     public let referenceDate: Date
     public let authorizationRevision: String
@@ -40,10 +46,31 @@ public struct DeletionReview: Equatable {
 
     public init(groups: [MediaGroup], selectedIDs: [String],
                 referenceDate: Date, authorizationRevision: String) throws {
-        let items = groups.flatMap(\.items)
+        try self.init(items: groups.flatMap(\.items), groups: groups, listKind: nil,
+                      selectedIDs: selectedIDs, referenceDate: referenceDate,
+                      authorizationRevision: authorizationRevision)
+    }
+
+    /// 非分组扫描不接收分组器的摘要或感知哈希，避免展平整组后跳过逐组确认。
+    public init(list: ListKind, items: [MediaItem], selectedIDs: [String],
+                referenceDate: Date, authorizationRevision: String) throws {
+        let kind: MediaItem.Kind = list == .screenshots ? .photo : .video
+        guard items.allSatisfy({ $0.kind == kind && $0.fingerprint == nil && $0.visualHash == nil })
+        else { throw Rejection.invalidCandidates }
+        try self.init(items: items, groups: [], listKind: list, selectedIDs: selectedIDs,
+                      referenceDate: referenceDate, authorizationRevision: authorizationRevision)
+    }
+
+    private init(items: [MediaItem], groups: [MediaGroup], listKind: ListKind?,
+                 selectedIDs: [String], referenceDate: Date, authorizationRevision: String) throws {
         try validateIDs([authorizationRevision])
         try validateIDs(items.map(\.id))
         try validateIDs(selectedIDs)
+        guard referenceDate.timeIntervalSinceReferenceDate.isFinite,
+              items.allSatisfy({
+                  $0.creationDate?.timeIntervalSinceReferenceDate.isFinite != false &&
+                  $0.editDate?.timeIntervalSinceReferenceDate.isFinite != false
+              }) else { throw Rejection.invalidCandidates }
         guard !selectedIDs.isEmpty else { throw Rejection.emptySelection }
         guard selectedIDs.count <= Self.batchLimit else { throw Rejection.batchTooLarge }
 
@@ -61,7 +88,8 @@ public struct DeletionReview: Equatable {
         let start = referenceDate.addingTimeInterval(-7 * 24 * 60 * 60)
         for item in selected {
             guard item.canDelete, item.source == .personalLibrary || item.source == .sharedLibrary,
-                  let version = item.version, !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  let version = item.version, !version.isEmpty,
+                  version == version.trimmingCharacters(in: .whitespacesAndNewlines)
             else { throw Rejection.ineligibleItem }
 
             let isShared = item.source == .sharedLibrary
@@ -81,6 +109,8 @@ public struct DeletionReview: Equatable {
         }
 
         self.groups = ordered
+        self.listKind = listKind
+        self.candidates = items.sorted { $0.id < $1.id }
         self.selectedIDs = selection
         self.referenceDate = referenceDate
         self.authorizationRevision = authorizationRevision
