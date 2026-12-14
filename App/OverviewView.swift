@@ -4,6 +4,8 @@ import SwiftUI
 struct OverviewView: View {
     @EnvironmentObject private var storage: StorageModel
     @EnvironmentObject private var photos: PhotoModel
+    @EnvironmentObject private var folders: FolderModel
+    @State private var folderNotice: String?
 
     var body: some View {
         List {
@@ -41,6 +43,27 @@ struct OverviewView: View {
             }
 
             PhotoSummarySection()
+            if let log = storage.history?.folderLog, !storage.busy {
+                Section("上次\(log.start.source.title) · \(log.states.count) 项") {
+                    Text(log.start.before.capturedAt.formatted())
+                    Text(log.summary)
+                    Text("操作中断或记录未结算。请在「文件」中手动核对，状态未知的文件可能已被删除。不会自动续删。")
+                    if log.relativePaths != nil {
+                        Text("以下路径相对于当时选择的文件夹。控制字符以转义形式显示。").font(.footnote)
+                    }
+                    FolderLogRows(log: log)
+                    Button("已核对，清除中断日志") {
+                        Task {
+                            if await storage.acknowledge(log) {
+                                folders.closeReport(for: log.start.id)
+                                folderNotice = "已清除本批中断日志。本次不生成空间记录。"
+                            } else {
+                                folderNotice = "未能清除中断日志。请检查本机空间和存档，核对后重试。"
+                            }
+                        }
+                    }
+                }
+            }
             if let log = storage.history?.photoLog, log.requiresAttention {
                 Section("上次相册操作 · \(log.start.source.title) \(log.estimate.count) 项") {
                     Text(log.start.before.capturedAt.formatted())
@@ -74,11 +97,16 @@ struct OverviewView: View {
             }
 
             Section("能力与权限") {
-                Text("删除只会进入「最近删除」。")
+                Text("相册移入「最近删除」。授权文件夹中的程序删除可能永久丢失。")
                 Text("本 App 不能清理其他 App 的缓存。")
             }
         }
         .navigationTitle("空间总览")
+        .alert(MeasurementSource.authorizedFiles.title, isPresented: Binding(
+            get: { folderNotice != nil }, set: { if !$0 { folderNotice = nil } }
+        ), presenting: folderNotice) { _ in
+            Button("知道了") { folderNotice = nil }
+        } message: { Text($0) }
         .onAppear { storage.refresh() }
     }
 }
@@ -101,7 +129,7 @@ private struct HistoryView: View {
                             Text("变化合计超出可显示范围。")
                         }
                     } footer: {
-                        Text("只累计各次差值。手动测量与相册操作时段可能重叠，系统也会调整缓存，合计不代表实际释放。")
+                        Text("只累计各次差值。手动测量与相册或文件操作时段可能重叠，系统也会调整缓存，合计不代表实际释放。")
                     }
                     Section("从新到旧") {
                         ForEach(history.records) { record in
@@ -136,6 +164,8 @@ private struct RecordRow: View {
                 } else {
                     EstimateLabel(estimate: estimate)
                 }
+            } else if let files = record.files {
+                Text(files.summary)
             } else {
                 Text("手动测量，无法统计删除项数或预计释放量。")
                     .font(.footnote)

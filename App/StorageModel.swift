@@ -108,6 +108,31 @@ final class StorageModel: ObservableObject {
         }
     }
 
+    // 文件操作期间独占历史写入口。逐项落盘在 FolderWorker 完成，结束后从磁盘重新读取。
+    func beginFiles() -> SpaceHistory? {
+        guard !busy, let history, history.folderLog == nil else { return nil }
+        busy = true
+        return history
+    }
+
+    func finishFiles() {
+        history = nil
+        refreshRequested = true
+        endOperation()
+    }
+
+    func acknowledge(_ log: FolderLog) async -> Bool {
+        guard !busy, let previous = history, previous.folderLog == log else { return false }
+        busy = true
+        defer { endOperation() }
+        do {
+            history = try await service.acknowledge(log, in: previous)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     // 从前测和日志落盘到系统回调结算独占同一写入口。手动测量的前快照原样保留。
     func preparePhoto(id: UUID, source: MeasurementSource, estimate: PhotoEstimate,
                       targets: [String], before: SpaceSnapshot? = nil) async throws {

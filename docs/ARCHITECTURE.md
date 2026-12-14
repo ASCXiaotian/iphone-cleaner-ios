@@ -1,6 +1,6 @@
 # Phase 1 架构
 
-原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.2 Slice 2 提供容量、手动测量、五份缓存向导、相册复核和单条媒体转换。默认零扩展。
+原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.3 Slice 1 提供容量、手动测量、九份向导、相册复核、单条媒体转换和授权文件夹清理。默认零扩展。
 
 总览按顺序保留截图、大视频、相似照片、清理向导四个入口（N-01）。相册按截图、录屏、大视频、相似照片、模糊与过暗照片、Live Photo 瘦身排列。压缩仅在录屏和大视频行内提供。
 
@@ -8,15 +8,15 @@
 
 | 层 | 当前职责 | 后续边界 |
 | --- | --- | --- |
-| `App/` 视图 | 空间总览、相册清理、缓存向导三个标签页，展示权限、进度、候选、复核与执行结果 | 不直接调用写入相册接口 |
+| `App/` 视图 | 空间总览、相册清理、缓存向导、更多工具四个标签页，展示权限、进度、候选、复核与执行结果 | 不直接调用写入相册接口 |
 | App 用例与适配器 | 读取卷容量、持久化测量、尝试打开指定应用，按需授权，转换 PhotoKit 数据，计算 Vision 距离，重读并提交 | 平台对象不进入核心层 |
-| `Packages/CleanerCore` | 快照校验、差值与格式化、历史状态和编解码、媒体分组、联系人候选、批量复核、向导配置 | 无权限、网络、文件位置及删除操作 |
+| `Packages/CleanerCore` | 快照校验、差值与格式化、历史状态和编解码、媒体分组、联系人合并、日历计划、文件判定、离线短信规则、向导配置 | 不自行申请权限、联网或读写用户文件 |
 
 依赖单向从 App 指向 CleanerCore。核心只用 Swift 标准库和跨平台 Foundation。单测通过公开接口提供人工构造的输入，Linux 上从仓库根目录运行 `swift test --package-path Packages/CleanerCore --build-system native`。CI 用 `bash Scripts/verify-core.sh` 检查导入并强制全部生产源码的可执行行覆盖率为 100%，详见[贡献指南](../CONTRIBUTING.md)。SwiftUI 和系统框架由 Apple SDK 编译，另做集成与设备测试。
 
 ## 空间测量与本地历史（SB-01/02/04、I-07）
 
-- App 级 `StorageModel` 在三个标签页和所有导航层级共享读数、历史与恢复状态。操作反馈只在发起测量的来源显示。总览出现、手动刷新和回到前台只更新读数，不结束测量。`MeasurementService` 在独立 actor 上串行执行采样及文件操作，校验或保存失败后重新采样，读取本身失败才显示容量不可用。界面在等待时禁用操作，期间收到的刷新请求合并后处理。
+- App 级 `StorageModel` 在四个标签页和所有导航层级共享读数、历史与恢复状态。操作反馈只在发起测量的来源显示。总览出现、手动刷新和回到前台只更新读数，不结束测量。`MeasurementService` 在独立 actor 上串行执行采样及存档操作。文件删除期间由 `FolderWorker` 独占同一历史写入口，结束后从磁盘重载。界面在等待时禁用操作，期间收到的刷新请求合并后处理。
 - `DataVolume` 每次新建沙盒主目录 URL 并移除资源缓存，一次读取 `volumeTotalCapacityKey` 和 `volumeAvailableCapacityForImportantUsageKey`。统一使用同一数据卷、同一口径的 `Int64` 字节。总量非正、可用量越界、采样时间无效或读取失败均不展示旧读数。十进制显示截取最多两位小数，标注「约」。与系统设置的结果可能不同。
 - 用户从总览或某一向导开始后，只允许一个待完成项。前快照、来源与 UUID 一起落盘。只有对应入口显式完成时再采样，时间须递增且总量相同。放弃须确认，不新增历史。系统回收进程后恢复前快照，仍需主动完成。手动测量无法核实删除项数和预计释放量，界面明确说明，不记录虚构的零值。
 - `SpaceHistory` 以完成时间倒序存储。每条变化为后测可用量减前测，增减和零都保留。合计只包含各测量区间，忽略区间之间的变化，溢出时保留明细并提示。系统缓存和「最近删除」都会影响数字，不能把变化归因于本次操作。
@@ -73,11 +73,21 @@
 6. 单独对比、请求移入、重读两项、确认。500 MB 门槛按原件判断。失去前台即撤销未提交的删除确认。提交前再验两份资产与可见范围，`PhotoCommit` 和 `ConversionReview` 共同放行才提交唯一原件。只有系统确认移入才结算历史。版本 1 增加可选 `copyBytes`，已知原件量保留，本机预计净省最小为零。实际差值从导出前量到删除后，允许为零或负。
 7. 只清扫本次普通文件，已移走视为完成。分开报告原件状态、清扫及持久化错误。每次进程启动至多清扫一次专属目录的 UUID 文件，读取上次日志并在总览提示，缺少写入或移入回执按未知处理。启动不请求照片权限，不续写、不续删。
 
-### 联系人、日历和文件
+### 联系人、日历和短信（仅 CleanerCore）
 
 - **Contacts**。获得授权后以 `unifyResults = false` 获取原始记录。不同候选可能重叠，例如 A/B 和 B/C，故每次合并前都要逐个重读、重新核对容器、可写性、字段和授权，不能复用第一次合并前的快照。用 [CNContactVCardSerialization](https://developer.apple.com/documentation/contacts/cncontactvcardserialization) 导出 `.vcf` 到用户选择的位置，回读核验数量与关键字段。匹配投影不用于覆盖源记录。保留标签、多值字段及未建模内容，备份不完整、字段无法保留或冲突未决时停止。确认合并预览后再写入并回读，不自动删除来源。自签不读取或备份备注，明确提醒用户手动核对来源。
 - **EventKit**。iOS 16 按事件类型申请访问，iOS 17 起读取已有事件须按 [EventKit 授权变更](https://developer.apple.com/documentation/technotes/tn3153-adopting-api-changes-for-eventkit-in-ios-macos-and-watchos) 申请完整访问。订阅日历或 `allowsContentModifications == false` 的日历只读，提示在系统日历中自行管理。按时区和结束时间筛选已过期日程，区分全天事件与重复事件的单次实例，禁止隐式改动整个系列。
-- **文件**。借助[系统目录选择器](https://developer.apple.com/documentation/uikit/providing-access-to-directories) 获取用户指定的安全作用域 URL，访问成功后用 `defer` 配对释放。仅遍历所选目录，跳过符号链接和无法确认归属的路径。大文件按大小排序，重复文件先比大小，再分块摘要与内容复核。遇到权限撤销或云端未下载时明确跳过，不把同名当成重复。
+- **接口边界**。联系人通过 `ContactMergeSession` 逐候选复核，真实 vCard 序列化和身份映射由后续平台层提供。日历通过 `CalendarBatchStore` 模拟独占事件库。先生成 JSON 和按单次实例导出的 ICS，分别按原始字节读回复核。重复规则单列为注记，不恢复整个系列。失败后 reset 并重取，提交抛错时结果未知，重取状态与错误分别报告。主 App 不接入联系人和日历。
+- **离线短信**。`MessageFilter` 仅分类调用方传入的一条陌生号码新消息。发件人白名单优先，其次为黑名单、用户关键词和高危、赌博、营销预设。反诈提醒豁免预设。无网络、无内容存档、无系统扩展，主 App 不处理短信。
+
+### 授权文件夹清理（FS-01～07、GEN-01/05）
+
+1. 通过[系统目录选择器](https://developer.apple.com/documentation/uikit/providing-access-to-directories)获得安全作用域 URL。在沙盒 Application Support 中以完整文件保护保存最小书签并排除系统备份。解析用 [withoutImplicitStartAccessing](https://developer.apple.com/documentation/foundation/nsurl/bookmarkresolutionoptions/withoutimplicitstartaccessing)，过期、解析失败、开启访问失败或撤权都要求重选。每次成功开启后以 defer 释放，覆盖整个后台 actor 调用。不保存路径兜底。[隐私清单](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons)按用户选择文件元数据声明 3B52.1。
+2. `NSFileCoordinator` [只协调可立即取得的元数据](https://developer.apple.com/documentation/foundation/nsfilecoordinator/readingoptions/immediatelyavailablemetadataonly)时枚举目录。原始组件、规范化结果和根必须一致。根使用 O_NOFOLLOW_ANY，子目录通过 openat 逐层禁用链接，末项用 fstatat 不跟随链接，跳过隐藏项、硬链接及特殊文件。iCloud 未下载项或无内容占位只展示。只有可核实在本机的同大小项才申请协调读取，按 256 KiB 分块算 SHA-256，检查长度及读前、读后身份版本。任一读取无法核实即停止本轮扫描。
+3. 两个列表共用按身份去重的手选集合。确认页按本批顺序列出相对路径。复核时重扫并重建整个目录快照、摘要分组及计划。选中或未选文件导致快照不符时，整批不写入，提示重新扫描并确认。授权和协调失败另行提示。确认绑定本次授权、选择与整组凭证。切后台取消，后续不能沿用旧确认。最多 500 项，20 项或 500 MB 要再次确认。
+4. 在协调删除回调内重查实际 URL、各级目录身份、普通文件类型、资源标识、设备号与 inode、创建和修改时间、状态变更时间、大小与云端状态。父目录由文件描述符固定，末次检查不跟随符号链接。`unlinkat(fd, name, 0)` 的 `flags = 0` 禁止删除目录，不递归，也不跟随末级链接。末次检查与系统调用之间仍有极窄的 TOCTOU 窗口。有目录写权限且不参与文件协调的进程可在其间换入同名普通文件，导致误删换入的文件。
+5. 首项删除前，在版本 1 存档的可选 `folderLog` 中原子写入本批 UUID、前测和按确认及执行顺序排列的全部相对路径与初始状态。每项先预写「状态未知」，再执行并保存回执，任一步失败即停。含中断日志的存档在 iOS 上使用完整文件保护，所在目录排除系统备份。日志不含授权根绝对路径或书签。路径仅用于本机人工核对，不用于恢复授权、访问文件或续删。
+6. 后测或结算失败时保留最后可靠日志。重启后，空间总览按序号、状态和相对路径逐项展示，转义换行、双向控制符和反斜杠。旧日志缺少路径时明确标注文件名无法还原。核对前阻止新批次，未知项不计成功。点击「已核对」并保存成功后清除该批日志，不补记空间记录。清除失败时保留提示和阻断。正常结算只对确有已删除项且前后测可比的批次生成空间对比，保留部分完成和真实有符号差值。长期记录中的 `files` 只保留匿名状态和测量信息。
 
 ## 手动缓存向导（已接入）
 
@@ -88,6 +98,10 @@
 | 抖音 | 打开抖音 → 我 → 菜单 → 设置 → 按页面提示清理缓存 |
 | 小红书 | 打开小红书 → 我 → 设置 → 查看存储空间或清除缓存选项 |
 | [Safari](https://support.apple.com/zh-cn/105082) | 打开“设置” → App（iOS 16、17 跳过）→ Safari 浏览器 → 清除历史记录与网站数据 |
+| [哔哩哔哩](https://www.bilibili.com/opus/1037476855331946498) | 我的 → 设置 → 缓存设置，核对离线视频 |
+| [淘宝版本参考](https://jingyan.baidu.com/article/86fae3466350b47c48121a0b.html) | 我的淘宝 → 设置 → 通用 → 清除缓存 |
+| [快手](https://privacy.kuaishou.com/guide) | 菜单 → 设置 → 存储空间或清理缓存，以本机版本为准 |
+| iOS 系统数据暴涨排查指南 | 查看[储存空间](https://support.apple.com/zh-cn/108429)、[网站数据](https://support.apple.com/zh-cn/105082)、[信息附件](https://support.apple.com/zh-cn/108922)、[语音备忘录](https://support.apple.com/zh-cn/guide/iphone/iphc9bdaee83/ios)、[未安装更新包](https://support.apple.com/zh-cn/108905)，可[重启](https://support.apple.com/zh-cn/118259)后再测。不会保证减少系统数据 |
 
 参考路径未经真机核验，菜单随版本变化。步骤默认展示，风险区折叠，提示保护聊天记录、文件和草稿，说明 Safari 清除历史记录与网站数据会退出网站登录。不能越过沙盒读写其他 App 的缓存或推算其可清容量。按 PRD §7.6，只有用户点按后才用 SwiftUI `openURL` 尝试打开微信、QQ、抖音、小红书的固定 Scheme，不带参数、不探测安装状态。失败提示并保留操作路径。Safari 只给步骤。跳转不写记录，禁止私有设置 URL 和自动执行清理。
 

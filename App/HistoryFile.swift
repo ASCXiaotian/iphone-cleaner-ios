@@ -80,7 +80,12 @@ struct HistoryFile: HistoryStorage {
     func save(_ history: SpaceHistory, replacing previous: SpaceHistory) throws {
         guard try (load() ?? SpaceHistory()) == previous else { throw SpaceHistory.Failure.invalidArchive }
         let url = try prepareDirectory().appendingPathComponent("history.json")
-        try JSONEncoder().encode(history).write(to: url, options: .atomic)
+        var options: Data.WritingOptions = .atomic
+        #if os(iOS)
+        // 包括中断后其他入口重写同一存档的情况。目录已排除系统备份。
+        if history.folderLog != nil { options.insert(.completeFileProtection) }
+        #endif
+        try JSONEncoder().encode(history).write(to: url, options: options)
     }
 
     func backup(_ original: DamagedHistory) throws {

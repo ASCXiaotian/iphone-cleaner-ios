@@ -135,6 +135,13 @@ actor MeasurementService {
         return draft
     }
 
+    func acknowledge(_ log: FolderLog, in history: SpaceHistory) throws -> SpaceHistory {
+        var draft = history
+        try draft.closeFolderLog(log, after: nil)
+        try storage.save(draft, replacing: history)
+        return draft
+    }
+
     func apply(_ action: MeasurementAction, to history: SpaceHistory) throws -> SpaceHistory {
         var draft = history
         switch action {
