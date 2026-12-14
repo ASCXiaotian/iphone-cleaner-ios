@@ -1,15 +1,15 @@
 # iPhone 空间清理
 
-面向 iOS 16.0 及以上版本的个人自签工具，使用原生 Swift 和 SwiftUI，无需越狱。当前为 V0.3 Slice 1。App 流程仍须用同一提交的 Release 包和真机验收。
+面向 iOS 16.0 及以上版本的个人自签工具，使用原生 Swift 和 SwiftUI，无需越狱。当前为 V0.3 Slice 3。App 流程仍须用同一提交的 Release 包和真机验收。
 
 | 入口 | 现在能用 | 后续计划 |
 | --- | --- | --- |
 | 空间总览 | 本机总容量、可用空间、最近扫描的分类估算、前后对比和本机历史 | 核对重签后的存档 |
 | 相册 | 截图、录屏、大视频、相似照片、模糊与过暗照片、Live Photo 瘦身。录屏和大视频可单条压缩 | 验证大小读取、筛选阈值、转换与回读 |
 | 缓存向导 | 微信、QQ、抖音、小红书、Safari、哔哩哔哩、淘宝、快手和 iOS 系统数据排查，支持前后测量 | 按真机菜单校订路径 |
-| 更多工具 | 授权文件夹清理，列出大文件和内容重复候选 | 核验目录书签、提供方行为和同步结果 |
+| 更多工具 | 授权文件夹、通讯录、日历。安装可选扩展时另有短信过滤 | 核验权限、覆盖安装与扩展共享 |
 
-联系人、日历和离线短信仅提供 CleanerCore 判定与模拟测试。本版不访问这些系统数据，不包含短信扩展。
+默认包不包含扩展。通讯录与日历只在用户主动进入相应工具并请求后申请权限。短信扩展只对系统交给它的新消息作离线判断。
 
 ## 复核一个文件夹
 
@@ -62,11 +62,32 @@ xcodegen generate --spec project.yml
 open iPhoneCleaner.xcodeproj
 ```
 
-1. 选中 `iPhoneCleaner` scheme。可先选择 iOS 16+ 模拟器运行，检查三个标签页与向导详情。
+1. 选中 `iPhoneCleaner` scheme。可先选择 iOS 16+ 模拟器运行，检查四个标签页与向导详情。
 2. 真机自签时在本机新建 `Config/App.local.xcconfig`，写入一行 `PRODUCT_BUNDLE_IDENTIFIER = com.yourname.iphonecleaner`，替换为自己的唯一值并长期沿用。此文件已被 Git 忽略，重新生成工程仍保留。缺少本机配置时，Debug 和 Release 都使用 [默认值](Config/App.xcconfig)。连接自己的 iPhone，在 Xcode 添加 Apple 账户，在主 target 的 Signing & Capabilities 中选择自动签名和自己的 Team，按提示启用开发者模式并运行。
 3. 也可将已获授权构建的 `iPhoneCleaner-unsigned.ipa` 从 artifact 中解压，导入 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore)、[SideStore](https://sidestore.io/) 或 [Sideloadly](https://sideloadly.io/) 在本机重签安装。未签名包不能直接安装。使用 Xcode 时从源码构建。
 
 默认仅有主 App，无扩展，不额外占用 App ID。签名期限、设备及 App ID 限额以 [Apple 账户说明](https://developer.apple.com/help/account/basics/about-your-developer-account) 和工具实际提示为准，到期需要续签。不要上传凭据、证书或描述文件。
+
+## 可选短信过滤与真机验收
+
+在同一提交上，经授权手动运行 **iOS unsigned IPA**。本地从源码生成时，替换上面命令中的规格文件。两种构建都沿用同一主 App Bundle ID。
+
+| `include_sms_extension` | XcodeGen 规格 | 下载的 artifact | 解压得到 |
+| --- | --- | --- | --- |
+| 不传或 `false` | `project.yml` | `iPhoneCleaner-unsigned` | `iPhoneCleaner-unsigned.ipa` |
+| `true` | `project-sms.yml` | `iPhoneCleaner-with-sms-extension-unsigned` | `iPhoneCleaner-with-sms-extension-unsigned.ipa` |
+
+**可选扩展包会额外占用 1 个 App ID，并可能占用签名工具（如 Sideloadly / AltStore）的 App 名额。** 两种未签名包都不要求 App Group。扩展包默认可以编辑本机规则，但未配置共享时不能传给扩展。
+
+1. **M-01**　先重签默认包。检查 `Payload/iPhoneCleaner.app` 内没有 `PlugIns`。启动后「更多工具」只有授权文件夹、通讯录和日历。用隔离样本建立一条本机测量记录。
+2. **M-02**　保留同一主 ID、Team 和签名身份，用可选包覆盖安装。确认重签后仍有 `PlugIns/SMSFilter.appex`，扩展 ID 是主 ID 加点和独立后缀。检查「更多工具 → 短信过滤」。若工具移除了扩展，入口应消失。若免费账号不能签发或名额不足，记录报错，继续验证默认包。
+3. **配置共享**　需要支持 [App Groups](https://developer.apple.com/documentation/xcode/configuring-app-groups) 的账户和两个 App ID。使用可选规格时，在已忽略的 `Config/App.local.xcconfig` 保留原有 `PRODUCT_BUNDLE_IDENTIFIER`，另加 `SMS_APP_GROUP = group.com.yourname.iphonecleaner`，替换为自己注册的真实组。在 Xcode 分别为主 App 和 SMSFilter 的 Signing & Capabilities 添加同一个 App Group，确认两份描述文件和签名的 `com.apple.security.application-groups` 都包含该组。重新生成工程后复核本机能力设置，勿提交凭据或签名文件。
+4. **重签与降级**　使用其他工具时也要在签名前将两份 Info.plist 的 `SMSAppGroupIdentifier` 同步为重签后的组名，并核对双方实际授权。只改 plist 无法获得权限。缺配置、错配或主端没有容器时，页面提示「规则还不能交给短信扩展，过滤不会生效。」主端读回一致也无法证明扩展拥有权限或系统已开启。扩展无法取得容器时放行。
+5. **验证规则**　在两端共享可用时，用专门的测试发件人和关键词逐条添加、启用、停用和移除，测试白名单与黑名单冲突、预设及清空。新增默认停用。若共享失败，先在设置关闭过滤，核对本机规则再重试共享。请只用新建测试样本验证系统行为。
+
+> 只过滤以后收到的陌生号码短信。读不到旧短信，也删不掉短信。请到「设置 → 信息 → 未知与过滤信息」里自己打开。规则只存在这台手机上。
+
+**M-03**　保持同签名、同主 ID，不卸载，覆盖装回默认包。复核入口消失，原有历史、中断日志和其他工具仍在。再次覆盖回扩展包时核对本机规则，若显示未共享，确认内容后重试共享。更换安装目录后旧快照不能直接生效。以上均需[真机验收](docs/V0.3_ACCEPTANCE_CHECKLIST.md)。
 
 ## 开发与安全
 

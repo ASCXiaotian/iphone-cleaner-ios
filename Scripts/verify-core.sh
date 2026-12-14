@@ -35,6 +35,7 @@ llvm-cov export -summary-only "$binary" -instr-profile="$profile" > "$work/cover
 
 # Linux 只能解析 SwiftUI 语法。另编译不依赖 Apple SDK 的实际存档适配器。
 swiftc -frontend -parse App/*.swift
+swiftc -frontend -parse SMSFilter/*.swift
 swiftc -emit-library -emit-module -module-name CleanerCore \
   Packages/CleanerCore/Sources/CleanerCore/*.swift \
   -emit-module-path "$work/CleanerCore.swiftmodule" -o "$work/libCleanerCore.so"
@@ -43,6 +44,11 @@ swiftc -parse-as-library -I "$work" -L "$work" -lCleanerCore -Xlinker -rpath -Xl
   Scripts/VerifyMeasurements.swift \
   -o "$work/measurements"
 "$work/measurements"
+
+swiftc -parse-as-library -I "$work" -L "$work" -lCleanerCore -Xlinker -rpath -Xlinker "$work" \
+  App/HistoryFile.swift App/MeasurementService.swift App/SMSInstallation.swift Scripts/VerifySMS.swift \
+  -o "$work/sms"
+"$work/sms"
 
 # 仅使用自造临时文件。系统选择器和协调器用假实现，实际运行逐级检查、哈希读取和删除适配器。
 swiftc -parse-as-library -I "$work" -L "$work" -lCleanerCore -Xlinker -rpath -Xlinker "$work" \

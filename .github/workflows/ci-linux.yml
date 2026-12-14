@@ -19,6 +19,9 @@ jobs:
           set -euo pipefail
           /usr/bin/python3 Scripts/verify-photos.py
           echo "U-02 $GITHUB_SHA verified Debug and Release permissions"
+      - name: M-01/02/03 检查两种工程、离线限制及模拟 Payload 和 IPA 正反例
+        shell: bash
+        run: /usr/bin/python3 Scripts/verify-sms.py
 
   test:
     name: CleanerCore (Linux)

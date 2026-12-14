@@ -34,6 +34,7 @@ LIMITED_ALERT = "PHPhotoLibraryPreventAutomaticLimitedAccessAlert"
 INFO = "Config/Info.plist"
 PRIVACY = "Config/PrivacyInfo.xcprivacy"
 XCCONFIG = "Config/App.xcconfig"
+LOCALIZED_INFO = {"infoplist.strings", "infoplist.stringsdict", "infoplist.xcstrings"}
 PLIST_SETTINGS = {
     "INFOPLIST_FILE": INFO,
     "GENERATE_INFOPLIST_FILE": "YES",
@@ -203,12 +204,16 @@ def check_settings(node):
             check_settings(value)
 
 
-def check_xcconfig(text, *, allow_local=False):
-    # Only the documented optional bundle ID override may include another file.
+def xcconfig_lines(text):
     for line in re.sub(r"\\\r?\n", "", text).splitlines():
         line = line.partition("//")[0].strip()
-        if not line:
-            continue
+        if line:
+            yield line
+
+
+def check_xcconfig(text, *, allow_local=False):
+    # Only the documented optional local overrides may include another file.
+    for line in xcconfig_lines(text):
         if allow_local and line == '#include? "App.local.xcconfig"':
             local = Path("Config/App.local.xcconfig")
             if local.exists():
@@ -232,7 +237,7 @@ def check_resources(app):
         if not path.resolve().is_relative_to(root):
             raise ValueError("unexpected external source")
         for item in path.rglob("*") if path.is_dir() else (path,):
-            if item.name.casefold() in {"infoplist.strings", "infoplist.stringsdict", "infoplist.xcstrings"}:
+            if item.name.casefold() in LOCALIZED_INFO:
                 raise ValueError("unexpected localized InfoPlist override")
             if item.suffix.casefold() == ".plist":
                 if not item.resolve().is_relative_to(root):
@@ -347,7 +352,7 @@ def test_usages(spec):
           "(missing, empty, whitespace, type, placeholder, wrong text, configuration, SDK and forbidden keys)")
 
 
-def read_project():
+def read_project(path="project.yml"):
     import yaml
 
     class ProjectLoader(yaml.SafeLoader):
@@ -358,9 +363,9 @@ def read_project():
             return result
 
     try:
-        return yaml.load(Path("project.yml").read_text(encoding="utf-8"), Loader=ProjectLoader)
+        return yaml.load(Path(path).read_text(encoding="utf-8"), Loader=ProjectLoader)
     except yaml.YAMLError:
-        raise ValueError("invalid project.yml") from None
+        raise ValueError(f"invalid {path}") from None
 
 
 def main():

@@ -2,7 +2,7 @@ import Foundation
 
 /// 只判定调用方传入的单条陌生号码新短信。不依赖扩展、通讯录、共享容器或网络。
 public struct MessageFilter: Sendable {
-    public enum Reason: Equatable, Sendable {
+    public enum Reason: Hashable, Sendable {
         case blockedSender, customKeyword, highRisk, gambling, marketing
     }
 
@@ -15,16 +15,22 @@ public struct MessageFilter: Sendable {
     private let allowed: Set<String>
     private let blocked: Set<String>
     private let keywords: Set<String>
+    private let enabledPresets: Set<Reason>
 
-    public init(allowedSenders: [String] = [], blockedSenders: [String] = [], keywords: [String] = []) {
+    public init(allowedSenders: [String] = [], blockedSenders: [String] = [], keywords: [String] = [],
+                enabledPresets: Set<Reason> = [.highRisk, .gambling, .marketing]) {
+        self.enabledPresets = enabledPresets
         allowed = Set(allowedSenders.compactMap(Self.senderKey))
         blocked = Set(blockedSenders.compactMap(Self.senderKey))
-        self.keywords = Set(keywords.map(Self.normalize).filter { word in
-            word.unicodeScalars.contains {
-                let p = $0.properties
-                return !p.isWhitespace && !p.isDefaultIgnorableCodePoint && p.generalCategory != .control
-            }
-        })
+        self.keywords = Set(keywords.compactMap(Self.keywordKey))
+    }
+
+    static func keywordKey(_ raw: String) -> String? {
+        let word = normalize(raw)
+        return word.unicodeScalars.contains {
+            let p = $0.properties
+            return !p.isWhitespace && !p.isDefaultIgnorableCodePoint && p.generalCategory != .control
+        } ? word : nil
     }
 
     /// 白名单优先于黑名单，显式规则优先于预设。缺少发件人时仅检查正文，缺少正文时仅检查名单。
@@ -39,7 +45,7 @@ public struct MessageFilter: Sendable {
 
         // 预设只匹配具体短语。反诈提醒可能引用原话，不用“验证码”“银行”等普通词判垃圾。
         if Self.warnings.contains(where: { text.contains($0) }) { return .allow }
-        for (reason, phrases) in Self.presets {
+        for (reason, phrases) in Self.presets where enabledPresets.contains(reason) {
             if phrases.contains(where: { Self.matches($0, in: text) }) { return .junk(reason) }
         }
         return .allow
@@ -62,7 +68,7 @@ public struct MessageFilter: Sendable {
     }
 
     // 仅完整数字号码忽略排版符，保留加号、国家码、前导零与短码。文字签名按完整名称匹配。
-    private static func senderKey(_ raw: String) -> String? {
+    static func senderKey(_ raw: String) -> String? {
         let name = normalize(raw)
         let number = name.filter { !" ()-".contains($0) }
         let digits = number.dropFirst(number.hasPrefix("+") ? 1 : 0)

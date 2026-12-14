@@ -44,6 +44,13 @@ struct CleanerApp: App {
                         } label: {
                             Label("日历", systemImage: "calendar")
                         }
+                        if let installation = SMSInstallation.current {
+                            NavigationLink {
+                                SMSFilterView(installation: installation)
+                            } label: {
+                                Label("短信过滤", systemImage: "message")
+                            }
+                        }
                     }
                     .navigationTitle("更多工具")
                 }
