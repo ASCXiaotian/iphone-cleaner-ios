@@ -5,6 +5,7 @@ import SwiftUI
 struct CleanerApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var storage = StorageModel()
+    @StateObject private var photos = PhotoModel()
 
     var body: some Scene {
         WindowGroup {
@@ -24,25 +25,19 @@ struct CleanerApp: App {
                 }
                 .tabItem { Label("缓存向导", systemImage: "list.bullet.rectangle") }
             }
+            .sheet(item: $photos.preview) { page in
+                PhotoConfirmation(page: page)
+                    .environmentObject(photos)
+                    .environmentObject(storage)
+            }
+            .environmentObject(photos)
             .environmentObject(storage)
             .tint(.teal)
+            .onAppear { photos.scene(scenePhase) }
             .onChange(of: scenePhase) { phase in
+                photos.scene(phase)
                 if phase == .active { storage.refresh() }
             }
         }
-    }
-}
-
-private struct PhotosView: View {
-    var body: some View {
-        List {
-            Section {
-                Label("尚未扫描相册", systemImage: "photo.on.rectangle")
-                    .font(.headline)
-                Text("本版本尚未接入相册，不会读取、选择或删除照片。")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .navigationTitle("相册清理")
     }
 }

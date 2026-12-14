@@ -39,7 +39,7 @@ struct MeasurementUpdate: Sendable {
 
 /// 设备读取和存档串行执行，只有原子写入成功才将新状态交还给界面。
 actor MeasurementService {
-    enum Failure: Error { case unavailable, saveFailed }
+    enum Failure: Error { case unavailable, saveFailed, missingSampleAndSaveFailed }
 
     private let meter: any SpaceSampling
     private let storage: any HistoryStorage
@@ -99,6 +99,40 @@ actor MeasurementService {
     func read() throws -> SpaceSnapshot {
         do { return try meter.read() }
         catch { throw Failure.unavailable }
+    }
+
+    func preparePhoto(_ id: UUID, source: MeasurementSource, estimate: PhotoEstimate,
+                      targets: [String], in history: SpaceHistory) throws -> SpaceHistory {
+        var draft = history
+        try draft.preparePhoto(id: id, source: source, estimate: estimate, targets: targets, before: read())
+        try storage.save(draft, replacing: history)
+        expectedFile = true
+        return draft
+    }
+
+    func settlePhoto(_ id: UUID, status: PhotoLog.Status, in history: SpaceHistory) throws -> SpaceHistory {
+        var draft = history
+        if status == .moved {
+            do { try draft.settlePhoto(id: id, status: .moved, after: read()) }
+            catch Failure.unavailable, SpaceHistory.Failure.capacityChanged, SpaceHistory.Failure.invalidTime {
+                try draft.settlePhoto(id: id, status: .moved, after: nil)
+            }
+        } else {
+            try draft.settlePhoto(id: id, status: status, after: nil)
+        }
+        do { try storage.save(draft, replacing: history) }
+        catch {
+            if draft.photoLog?.status == .moved { throw Failure.missingSampleAndSaveFailed }
+            throw Failure.saveFailed
+        }
+        return draft
+    }
+
+    func acknowledge(_ log: PhotoLog, in history: SpaceHistory) throws -> SpaceHistory {
+        var draft = history
+        try draft.acknowledgePhoto(log)
+        try storage.save(draft, replacing: history)
+        return draft
     }
 
     func apply(_ action: MeasurementAction, to history: SpaceHistory) throws -> SpaceHistory {

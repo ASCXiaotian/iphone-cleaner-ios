@@ -39,5 +39,6 @@ swiftc -emit-library -emit-module -module-name CleanerCore \
   Packages/CleanerCore/Sources/CleanerCore/*.swift \
   -emit-module-path "$work/CleanerCore.swiftmodule" -o "$work/libCleanerCore.so"
 swiftc -parse-as-library -I "$work" -L "$work" -lCleanerCore -Xlinker -rpath -Xlinker "$work" \
-  App/HistoryFile.swift App/MeasurementService.swift Scripts/VerifyMeasurements.swift -o "$work/measurements"
+  App/HistoryFile.swift App/MeasurementService.swift App/OnceRequest.swift Scripts/VerifyMeasurements.swift \
+  -o "$work/measurements"
 "$work/measurements"

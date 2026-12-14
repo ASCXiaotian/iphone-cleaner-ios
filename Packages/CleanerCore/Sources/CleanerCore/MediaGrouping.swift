@@ -2,7 +2,12 @@ import Foundation
 
 public struct MediaItem: Equatable {
     public enum Kind: Hashable { case photo, video }
-    public enum Source: Equatable { case personalLibrary, sharedLibrary, sharedAlbum, unknown }
+    public enum Source: Equatable {
+        case personalLibrary, sharedLibrary, sharedAlbum, unknown
+        // 合法的 typeUserLibrary，无法进一步核实个人或共享图库。
+        case unclassifiedLibrary
+    }
+    public enum Location: Equatable { case local, cloud, unknown }
 
     public let id: String
     public let kind: Kind
@@ -17,12 +22,17 @@ public struct MediaItem: Equatable {
     public let canDelete: Bool
     public let version: String?
     public let sizeBytes: UInt64?
+    public let location: Location
+    public let visionCandidate: Bool
+    public var eligible: Bool {
+        canDelete && (source == .personalLibrary || source == .sharedLibrary || source == .unclassifiedLibrary)
+    }
 
     public init(id: String, kind: Kind = .photo, fingerprint: String? = nil,
                 visualHash: UInt64? = nil, isFavorite: Bool = false, isEdited: Bool = false,
                 editDate: Date? = nil, creationDate: Date? = nil, pixelCount: UInt64 = 0,
                 source: Source = .unknown, canDelete: Bool = false, version: String? = nil,
-                sizeBytes: UInt64? = nil) {
+                sizeBytes: UInt64? = nil, location: Location = .local, visionCandidate: Bool = false) {
         self.id = id
         self.kind = kind
         self.fingerprint = fingerprint
@@ -36,6 +46,8 @@ public struct MediaItem: Equatable {
         self.canDelete = canDelete
         self.version = version
         self.sizeBytes = sizeBytes
+        self.location = location
+        self.visionCandidate = visionCandidate
     }
 
     fileprivate func preferred(over other: MediaItem) -> Bool {
@@ -69,6 +81,32 @@ public struct MediaGroup: Equatable {
 }
 
 public enum MediaGrouping {
+    // 同一批只接受 Vision revision 1 的距离。逐张与组内所有成员比较，单批有界。
+    public static let visionBatchLimit = 32
+
+    public static func visionGroups(_ items: [MediaItem],
+                                    distance: (String, String) -> Float?) throws -> [MediaGroup] {
+        try validateIDs(items.map(\.id))
+        guard items.count <= visionBatchLimit,
+              items.allSatisfy({ $0.visionCandidate && $0.kind == .photo })
+        else { throw DeletionReview.Rejection.invalidCandidates }
+        var groups: [[MediaItem]] = []
+        for item in items.sorted(by: { $0.id < $1.id }) {
+            let match = groups.firstIndex { group in
+                group.allSatisfy { other in
+                    guard let d = distance(item.id, other.id) else { return false }
+                    return (0...5).contains(d)
+                }
+            }
+            if let match {
+                groups[match].append(item)
+            } else {
+                groups.append([item])
+            }
+        }
+        return groups.filter { $0.count > 1 }.map { MediaGroup(match: .similar, items: $0) }
+    }
+
     private struct ExactKey: Hashable {
         let kind: MediaItem.Kind
         let fingerprint: String

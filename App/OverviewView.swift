@@ -33,6 +33,17 @@ struct OverviewView: View {
                 Text("按本机数据卷估算，可能与“设置 → 通用 → iPhone 储存空间”的统计略有差异。")
             }
 
+            PhotoSummarySection()
+            if let log = storage.history?.photoLog, log.requiresAttention {
+                Section("上次相册操作 · \(log.start.source.title) \(log.estimate.count) 项") {
+                    Text(log.start.before.capturedAt.formatted())
+                    Text(log.status == .moved
+                         ? "整批已移入「最近删除」，后测不可用，未生成对比。"
+                         : "执行中断或结果未能保存，整批完成情况未知。请到系统「照片」核实。")
+                    Text("不会自动重试。核对后可关闭这条提示。")
+                    Button("已核对，关闭提示") { storage.acknowledge(log) }.disabled(storage.busy)
+                }
+            }
             MeasurementSection(source: .overview)
             Section {
                 NavigationLink {
@@ -56,7 +67,6 @@ struct OverviewView: View {
             }
 
             Section("能力与权限") {
-                Text("尚未接入相册，未估算相册体积。")
                 Text("删除只会进入「最近删除」。")
                 Text("本 App 不能清理其他 App 的缓存。")
             }
@@ -76,7 +86,7 @@ private struct HistoryView: View {
                     Text("还没有清理记录。")
                 } else {
                     Section {
-                        Text("共 \(history.records.count) 次手动测量")
+                        Text("共 \(history.records.count) 次测量")
                         if let sum = try? history.sumOfChanges() {
                             Text("各次可用空间变化合计约 " + SpaceFormat.change(sum))
                                 .font(.headline.monospacedDigit())
@@ -84,7 +94,7 @@ private struct HistoryView: View {
                             Text("变化合计超出可显示范围。")
                         }
                     } footer: {
-                        Text("只累计每次操作前后的差值，不包括两次操作之间的变化。系统也会调整缓存，差值不能全部归因于清理。")
+                        Text("只累计各次差值。手动测量与相册操作时段可能重叠，系统也会调整缓存，合计不代表实际释放。")
                     }
                     Section("从新到旧") {
                         ForEach(history.records) { record in
@@ -110,9 +120,14 @@ private struct RecordRow: View {
                 .font(.title3.bold().monospacedDigit())
             SampleLabel(title: "清理前", sample: record.start.before)
             SampleLabel(title: "清理后", sample: record.after)
-            Text("手动测量，无法统计删除项数或预计释放量。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            if let estimate = record.photo {
+                Text("\(estimate.count) 项已移入「最近删除」，期间仍可能占用空间。")
+                EstimateLabel(estimate: estimate)
+            } else {
+                Text("手动测量，无法统计删除项数或预计释放量。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 6)
     }
@@ -140,6 +155,7 @@ struct MeasurementSection: View {
 
     var body: some View {
         Section {
+            if let notice = storage.notice { Text(notice) }
             if let feedback = storage.feedback, feedback.visible(in: source) {
                 Label(feedback.message, systemImage: feedback.isError ? "exclamationmark.triangle" : "checkmark.circle")
             }
@@ -194,12 +210,18 @@ private struct HistoryIssueView: View {
         switch issue {
         case .corrupt(let token):
             Text("历史文件已损坏，无法显示原有记录或继续测量。可以先重新载入，原文件会保留。")
-            Button("备份损坏文件并重新开始") { requested = token }
+            Button("备份损坏文件并重新开始") {
+                storage.recoveryPrompt = token
+                requested = token
+            }
                 .alert("备份并重新开始？", isPresented: Binding(
                     get: { requested != nil }, set: { if !$0 { requested = nil } }
                 ), presenting: requested) { id in
                     Button("备份并重新开始", role: .destructive) { storage.recover(.corrupt(id)) }
-                    Button("取消", role: .cancel) { storage.refresh() }
+                    Button("取消", role: .cancel) {
+                        storage.recoveryPrompt = nil
+                        storage.refresh()
+                    }
                 } message: { _ in
                     Text("原文件将改名保存在本机。新历史会从空白开始，旧记录和未完成的测量不会导入。备份失败会停止操作。")
                 }

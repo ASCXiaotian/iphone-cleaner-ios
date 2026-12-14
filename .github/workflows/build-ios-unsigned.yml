@@ -57,6 +57,7 @@ jobs:
           test ! -e "$stage/Payload/iPhoneCleaner.app/PlugIns"
           test -f "$stage/Payload/iPhoneCleaner.app/PrivacyInfo.xcprivacy"
           plutil -lint "$stage/Payload/iPhoneCleaner.app/PrivacyInfo.xcprivacy"
+          python3 Scripts/verify-photos.py "$stage/Payload/iPhoneCleaner.app/Info.plist"
           ipa="$GITHUB_WORKSPACE/iPhoneCleaner-unsigned.ipa"
           ditto -c -k --norsrc --keepParent "$stage/Payload" "$ipa"
           test -s "$ipa"
