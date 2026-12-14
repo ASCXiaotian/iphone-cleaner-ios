@@ -13,17 +13,17 @@ struct CleanerApp: App {
                 NavigationStack {
                     OverviewView()
                 }
-                .tabItem { Label("总览", systemImage: "internaldrive") }
+                .tabItem { Label("空间总览", systemImage: "internaldrive") }
 
                 NavigationStack {
                     PhotosView()
                 }
-                .tabItem { Label("相册", systemImage: "photo.on.rectangle") }
+                .tabItem { Label("相册清理", systemImage: "photo.on.rectangle") }
 
                 NavigationStack {
                     GuideList()
                 }
-                .tabItem { Label("向导", systemImage: "list.bullet.rectangle") }
+                .tabItem { Label("缓存向导", systemImage: "list.bullet.rectangle") }
             }
             .sheet(item: $photos.preview) { page in
                 PhotoConfirmation(page: page)

@@ -201,7 +201,7 @@ struct ConversionMedia {
         try Task.checkCancellation()
         guard !asset.mediaSubtypes.contains(.photoLive), !asset.hasAdjustments else { throw Failure.invalidCopy }
         if live {
-            guard asset.mediaType == .image, !asset.mediaSubtypes.contains(.photoAnimation) else { throw Failure.invalidCopy }
+            guard asset.mediaType == .image, asset.playbackStyle == .image else { throw Failure.invalidCopy }
             let photo = try await currentPhoto(asset)
             guard photo.orientation == .up else { throw Failure.invalidCopy }
             let geometry = try jpegGeometry(photo.data)
