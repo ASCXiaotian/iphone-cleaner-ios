@@ -44,7 +44,7 @@ struct GuideDetail: View {
         case .qq: return URL(string: "mqq://")
         case .douyin: return URL(string: "snssdk1128://")
         case .rednote: return URL(string: "xhsdiscover://")
-        case .safari, .overview: return nil
+        case .safari, .overview, .screenshots, .largeVideos, .similarPhotos: return nil
         }
     }
 

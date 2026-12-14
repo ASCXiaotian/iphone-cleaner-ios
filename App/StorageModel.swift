@@ -25,11 +25,17 @@ final class StorageModel: ObservableObject {
     @Published private(set) var feedback: MeasurementFeedback?
     @Published private(set) var historyIssue: HistoryProblem?
     @Published private(set) var recovered = false
+    @Published private(set) var notice: String?
 
     private let service = MeasurementService(meter: DataVolume())
     private var refreshRequested = false
+    var recoveryPrompt: UUID?
 
     func refresh() {
+        if recoveryPrompt != nil {
+            recoveryPrompt = nil
+            notice = "确认已过期，请重试。"
+        }
         guard !busy else {
             refreshRequested = true
             return
@@ -51,7 +57,12 @@ final class StorageModel: ObservableObject {
     }
 
     func recover(_ issue: HistoryProblem) {
-        guard !busy, history == nil, historyIssue == issue else { return }
+        recoveryPrompt = nil
+        guard !busy, history == nil, historyIssue == issue else {
+            notice = "确认已过期，请重试。"
+            return
+        }
+        notice = nil
         busy = true
         feedback = nil
         Task {
@@ -94,6 +105,54 @@ final class StorageModel: ObservableObject {
         if refreshRequested {
             refreshRequested = false
             refresh()
+        }
+    }
+
+    // 从前测和日志落盘到系统回调结算独占同一写入口。手动测量的前快照原样保留。
+    func preparePhoto(id: UUID, source: MeasurementSource, estimate: PhotoEstimate,
+                      targets: [String]) async throws {
+        guard !busy, let previous = history else { throw HistoryProblem.unreadable }
+        busy = true
+        do {
+            history = try await service.preparePhoto(id, source: source, estimate: estimate,
+                                                     targets: targets, in: previous)
+        } catch {
+            refreshRequested = true
+            history = nil
+            endOperation()
+            throw error
+        }
+    }
+
+    func settlePhoto(id: UUID, status: PhotoLog.Status) async -> String {
+        guard let previous = history, busy, previous.photoLog?.start.id == id else {
+            return "操作记录无法核实，请到总览检查。"
+        }
+        defer { endOperation() }
+        refreshRequested = true
+        do {
+            let saved = try await service.settlePhoto(id, status: status, in: previous)
+            history = saved
+            guard status == .moved else { return "" }
+            if let record = saved.records.first, record.id == id {
+                return "已记录本机可用空间变化约 \(SpaceFormat.change(record.change))。"
+            }
+            return "后测失败或读数无法比较，已保存移入结果，未生成空间对比。请勿重复删除。"
+        } catch {
+            history = nil
+            let sample = error as? MeasurementService.Failure == .missingSampleAndSaveFailed ? "后测也不可用。" : ""
+            return "操作结果保存失败。" + sample + "请到总览核对未完成日志，不要重复删除。"
+        }
+    }
+
+    func acknowledge(_ log: PhotoLog) {
+        guard !busy, let previous = history else { return }
+        busy = true
+        notice = nil
+        Task {
+            defer { endOperation() }
+            do { history = try await service.acknowledge(log, in: previous) }
+            catch { notice = "未能更新操作日志，请检查本机空间后重试。" }
         }
     }
 }

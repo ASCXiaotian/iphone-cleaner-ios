@@ -23,11 +23,16 @@ public struct DeletionReview: Equatable {
         public let selectedCount: Int
         public let favoriteCount: Int
         public let sharedLibraryCount: Int
+        public let unclassifiedCount: Int
         public let recentCount: Int
         public let protectedCount: Int
         public let knownBytes: UInt64?
         public let unknownSizeCount: Int
         public let fullGroups: [MediaGroup]
+        public let estimate: PhotoEstimate
+        public var needsBatchConfirmation: Bool {
+            selectedCount >= 20 || (estimate.localBytes ?? 0) >= 500_000_000
+        }
     }
 
     /// 只有用户逐组点按「仍然全部移入」才应生成，绑定当时的整批快照。
@@ -55,7 +60,7 @@ public struct DeletionReview: Equatable {
     public init(list: ListKind, items: [MediaItem], selectedIDs: [String],
                 referenceDate: Date, authorizationRevision: String) throws {
         let kind: MediaItem.Kind = list == .screenshots ? .photo : .video
-        guard items.allSatisfy({ $0.kind == kind && $0.fingerprint == nil && $0.visualHash == nil })
+        guard items.allSatisfy({ $0.kind == kind && !$0.visionCandidate && $0.fingerprint == nil && $0.visualHash == nil })
         else { throw Rejection.invalidCandidates }
         try self.init(items: items, groups: [], listKind: list, selectedIDs: selectedIDs,
                       referenceDate: referenceDate, authorizationRevision: authorizationRevision)
@@ -83,31 +88,25 @@ public struct DeletionReview: Equatable {
         }
 
         var favorites = 0, shared = 0, recent = 0, protected = 0
-        var knownBytes: UInt64 = 0
-        var unknown = 0
+        var unclassified = 0
         let start = referenceDate.addingTimeInterval(-7 * 24 * 60 * 60)
         for item in selected {
-            guard item.canDelete, item.source == .personalLibrary || item.source == .sharedLibrary,
+            guard item.eligible,
                   let version = item.version, !version.isEmpty,
                   version == version.trimmingCharacters(in: .whitespacesAndNewlines)
             else { throw Rejection.ineligibleItem }
 
             let isShared = item.source == .sharedLibrary
+            let uncertain = item.source == .unclassifiedLibrary
             let isRecent = item.creationDate.map { $0 >= start && $0 <= referenceDate } ?? false
             if item.isFavorite { favorites += 1 }
             if isShared { shared += 1 }
             if isRecent { recent += 1 }
-            if item.isFavorite || isShared || isRecent { protected += 1 }
-
-            if let bytes = item.sizeBytes {
-                let (sum, overflow) = knownBytes.addingReportingOverflow(bytes)
-                guard !overflow else { throw Rejection.sizeOverflow }
-                knownBytes = sum
-            } else {
-                unknown += 1
-            }
+            if uncertain { unclassified += 1 }
+            if item.isFavorite || isShared || uncertain || isRecent { protected += 1 }
         }
 
+        let estimate = try PhotoEstimate(selected)
         self.groups = ordered
         self.listKind = listKind
         self.candidates = items.sorted { $0.id < $1.id }
@@ -116,9 +115,9 @@ public struct DeletionReview: Equatable {
         self.authorizationRevision = authorizationRevision
         self.summary = Summary(
             selectedCount: selected.count, favoriteCount: favorites,
-            sharedLibraryCount: shared, recentCount: recent, protectedCount: protected,
-            knownBytes: unknown == selected.count ? nil : knownBytes,
-            unknownSizeCount: unknown, fullGroups: fullGroups
+            sharedLibraryCount: shared, unclassifiedCount: unclassified, recentCount: recent,
+            protectedCount: protected, knownBytes: estimate.knownBytes,
+            unknownSizeCount: estimate.unknownSizeCount, fullGroups: fullGroups, estimate: estimate
         )
     }
 

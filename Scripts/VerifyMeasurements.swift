@@ -114,7 +114,78 @@ struct VerifyMeasurements {
         } catch HistoryProblem.unreadable {}
         try FileManager.default.removeItem(at: path)
         try await verifyRecovery(root: root, path: path, before: before, after: after)
+        try await verifyPhotos(root: root.appendingPathComponent("photos"), before: before, after: after)
+        await verifyOnce()
         print("App Swift 语法解析通过。测量适配器临时目录验证通过，含重启、取消、重复、损坏、丢失及读写失败。")
+    }
+
+    private static func verifyOnce() async {
+        let early = await OnceRequest<Int>().run { finish in
+            finish(1)
+            finish(2)
+            return { fatalError("正常完成不应取消") }
+        }
+        precondition(early == 1)
+        let late = await OnceRequest<Int>().run(timeout: 0.01) { finish in
+            return { finish(2) }
+        }
+        precondition(late == nil)
+        let cancelled = Task {
+            await OnceRequest<Int>().run { finish in
+                return { finish(3) }
+            }
+        }
+        cancelled.cancel()
+        let value = await cancelled.value
+        precondition(value == nil)
+        print("离线请求验证通过，含同步多次回调、超时、任务取消及迟到的结果。")
+    }
+
+    private static func verifyPhotos(root: URL, before: Meter, after: Meter) async throws {
+        let file = HistoryFile(supportDirectory: root)
+        let service = MeasurementService(meter: before, storage: file)
+        let end = MeasurementService(meter: after, storage: file)
+        let failing = MeasurementService(meter: Meter(sample: nil), storage: file)
+        let readOnly = MeasurementService(meter: after, storage: ReadOnly())
+        let estimate = try PhotoEstimate([MediaItem(id: "private", location: .unknown)])
+        var current = try await service.apply(.begin(.wechat), to: SpaceHistory())
+        let pending = current.pending
+        do {
+            _ = try await readOnly.preparePhoto(UUID(), source: .screenshots, estimate: estimate,
+                                               targets: ["hash"], in: current)
+            fatalError("预写失败应阻止提交")
+        } catch CocoaError.fileWriteNoPermission {}
+        for status: PhotoLog.Status in [.cancelled, .failed, .moved] {
+            let id = UUID()
+            current = try await service.preparePhoto(id, source: .screenshots, estimate: estimate,
+                                                     targets: ["hash"], in: current)
+            let restarted = try await end.load()
+            precondition(restarted == current && restarted.photoLog?.requiresAttention == true)
+            do {
+                _ = try await readOnly.settlePhoto(id, status: status, in: current)
+                fatalError("结果保存失败不应报告成功")
+            } catch MeasurementService.Failure.saveFailed {}
+            current = try await end.settlePhoto(id, status: status, in: current)
+            precondition(current.records.count == (status == .moved ? 1 : 0) && current.pending == pending)
+            do {
+                _ = try await end.settlePhoto(id, status: status, in: restarted)
+                fatalError("重复回调不应覆盖记录")
+            } catch MeasurementService.Failure.saveFailed {}
+        }
+        precondition(current.records.first?.change == -20)
+        let id = UUID()
+        current = try await end.preparePhoto(id, source: .largeVideos, estimate: estimate,
+                                             targets: ["hash"], in: current)
+        let doubleFailure = MeasurementService(meter: Meter(sample: nil), storage: ReadOnly())
+        do {
+            _ = try await doubleFailure.settlePhoto(id, status: .moved, in: current)
+            fatalError("后测与保存同时失败必须分别提示")
+        } catch MeasurementService.Failure.missingSampleAndSaveFailed {}
+        let missing = try await failing.settlePhoto(id, status: .moved, in: current)
+        guard let log = missing.photoLog, log.status == .moved else { fatalError("后测失败丢失结果") }
+        let closed = try await end.acknowledge(log, in: missing)
+        precondition(closed.pending == pending && closed.photoLog == nil && closed.records.count == 1)
+        print("GEN-05/07 相册实际存档验证通过，含中断、拒绝、落盘失败、后测失败、并存向导和重复回调。")
     }
 
     private static func confirmation(_ service: MeasurementService) async throws -> UUID {

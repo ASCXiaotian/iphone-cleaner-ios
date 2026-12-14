@@ -1,13 +1,13 @@
 # Phase 1 架构
 
-原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.1 Slice 1 已接入本机卷容量、手动测量和五份缓存向导。相册页保持未扫描状态。授权、媒体扫描、系统数据修改和扩展均为后续设计。
+原生 Swift / SwiftUI，iPhone，iOS 16.0+，个人自签，非越狱。V0.1 Slice 2 在容量、手动测量和五份缓存向导上加入 PhotoKit、Vision 和三类相册复核。默认零扩展。
 
 ## 分层与数据流
 
 | 层 | 当前职责 | 后续边界 |
 | --- | --- | --- |
-| `App/` 视图 | 空间总览、相册清理、缓存向导三个标签页及向导详情 | 显示权限状态、进度、候选、冲突、确认及失败原因 |
-| App 用例与适配器 | 读取卷容量，按用户操作持久化测量，尝试打开指定应用 | 按功能请求权限，调用系统框架，生成值类型，保存原始记录，重新验证并执行 |
+| `App/` 视图 | 空间总览、相册清理、缓存向导三个标签页，展示权限、进度、候选、复核与执行结果 | 不直接调用写入相册接口 |
+| App 用例与适配器 | 读取卷容量、持久化测量、尝试打开指定应用，按需授权，转换 PhotoKit 数据，计算 Vision 距离，重读并提交 | 平台对象不进入核心层 |
 | `Packages/CleanerCore` | 快照校验、差值与格式化、历史状态和编解码、媒体分组、联系人候选、批量复核、向导配置 | 无权限、网络、文件位置及删除操作 |
 
 依赖单向从 App 指向 CleanerCore。核心只用 Swift 标准库和跨平台 Foundation。单测通过公开接口提供人工构造的输入，Linux 上从仓库根目录运行 `swift test --package-path Packages/CleanerCore --build-system native`。CI 用 `bash Scripts/verify-core.sh` 检查导入并强制全部生产源码的可执行行覆盖率为 100%，详见[贡献指南](../CONTRIBUTING.md)。SwiftUI 和系统框架由 Apple SDK 编译，另做集成与设备测试。
@@ -22,16 +22,20 @@
 - 文件丢失、读取或权限错误、存档版本不支持均不提供损坏重置。仅当完整读出后解码或数据校验失败，才允许用户选择「备份损坏文件并重新开始」。取消、重新载入及回前台均不移动或覆盖原件。二次确认后，actor 消耗一次性凭证，复验文件编号、原始字节和损坏状态，将原件改名为同目录的 `history.corrupt-<UUID>.json`。备份失败立即停止。备份成功后把空的版本 1 存档写入临时文件，再用同目录硬链接原子发布，目标已存在时失败。若初始化失败或中断，保留备份，用户可重试创建空历史或重新载入已有文件。
 - [Apple 磁盘空间用途](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype)仅用于本机展示及本地历史对比。`project.yml` 把 `Config/PrivacyInfo.xcprivacy` 显式加入主应用 Copy Bundle Resources，声明 `NSPrivacyAccessedAPICategoryDiskSpace` 的 `85F4.1`。容量与派生值不离开本机，验包时检查 `.app/PrivacyInfo.xcprivacy`。
 
-## 后续清理流程
+## 相册事务与中断（GEN-01/05/07、D-01、S-08、V-05）
 
 1. 用户进入具体功能后主动发起扫描。App 解释用途并按需请求最小权限，拒绝、有限授权、撤销和无数据分别展示。启动不批量请求权限。
 2. 适配器只读获取授权范围内的资源，输出稳定 ID、版本与必要元数据。大批量读取可取消，避免在主线程解码，原始内容不进入日志。
 3. 核心返回候选及保留建议。界面让用户逐组预览，初始不勾选。用户确认时记录选择、资源版本、权限范围和操作类型。
-4. 提交前重新读取并核对资源。变化、缺失、权限不足或取消均终止。仅适配器可在复核通过后调用系统写入接口。未来执行前写入本地计划日志，逐项记录结果。按实际成功、失败、取消分别展示，操作后重新测量。发生中断时保留勾选，重新启动后提示未完成项，废弃确认，不自动续跑。
+4. 用户确认后由 `StorageModel` 独占写入口，串行前测并原子保存 `PhotoLog`。计划包含批次 UUID、入口、前测、估算和逐个目标的加盐摘要（SHA-256，批次 UUID 作盐）。不保存照片、特征或原始 ID。预写失败零提交。兼容版本 1 的旧 JSON。相册记录独立计时，同存档内待完成的向导继续保留，时间段重叠时合计可能重复反映变化。
+5. `PhotoObserver` 在获得权限后注册，撤销或模型释放时注销。在回调线程同步更新代号，主线程取消旧扫描、撤销复核与整组凭证，清除失效的界面数据。进入后台清除结果，前台重新检查。扫描代号隔离不同任务。确认期间失效时要求重选。最后复核允许用户停止。
+6. `PhotoScanner.check` 离开主线程重读全部候选的位置，再取可见 ID 集、完整有序类别、已扫描部分每个对象的资格与版本。版本含修改时间、子类型、尺寸、时长、连拍和资源结构。收藏、编辑、拍摄时间等也是快照属性。各批输入及版本一致才沿用 Vision 分组，不重新推断或拆组。PhotoKit 不提供内容的原子比较写入，本地锁只保证收到通知的顺序。最终还须由系统决定是否允许整批修改。
+7. `PhotoCommit` 校验确认与提交目标，最后同步检查前台、授权级别、变更代号、来源和删除能力。只请求一个整批 PhotoKit 事务。提交后通知提前到达不会撤销已提交状态，只有同一批号首个 completion 能结算。系统拒绝或失败时整批记为取消或失败，保留仍可选的勾选，重试必须重新确认。
+8. 成功时后测并原子替换预写日志为一条记录。后测失败时单列整批已移入，缺少空间对比。保存失败或进程中断只读回最后可靠状态。若仅有预写日志，全批结果未知，无法从可见集消失推断已删除。总览提示用户去系统核实并显式关闭，不自动续删。损坏历史恢复期间刷新使旧确认过期并提示重试。
 
 ## 核心规则
 
-- **空间**。当前口径见上文。后续相册的预计大小须与实测可用量变化分开，不能把预计大小记成已释放量。
+- **空间**。相册已知原件总量、本机预计释放以及实测可用量变化分开展示。仅本机且大小已知的原件计入本机估算。
 - **媒体**。`MediaGrouping` 拒绝无效或重复 ID。优先按同类型、同一完整内容摘要分组，跳过空白和首尾带空白的摘要。剩余照片按 ID 排序，对 64 位感知哈希逐组比较，仅加入与每个成员汉明距离均不超过 4 的首个组。单项不成组，同一项不会跨组。阈值是样例规则，最坏二次复杂度，仅供小批量预览。优先收藏，再优先确有编辑的照片（`isEdited`）。已编辑的按 `editDate` 从新到旧，未编辑的忽略该时间。再按拍摄时间 `creationDate` 从新到旧，两类时间均为已知优先、同为缺失时比较下一项，最后按稳定 ID 升序。像素数只作为快照属性。相似不证明重复，摘要也须由适配器确保算法和资源范围一致。
 - **联系人**。`ContactMatching` 仅去除空格、括号和连字符，保留前导加号，要求完整的 7 至 15 位 ASCII 数字，不推断国家码，不按姓名、尾号或空号码匹配。同号只产生候选，多个号码不传递合并。整组须为同一非空容器的可写记录，跨容器、只读或容器不明时不产生该候选。展示值先去首尾空白再取并集，姓名和单位冲突并列呈现，`records` 保留完整输入原值。共用电话仍须人工判断。
 
@@ -41,18 +45,21 @@
 
 1. 分组与不分组列表都零预选。截图和大视频通过 `DeletionReview(list:items:…)` 传入对应媒体类型的原始扫描列表，不接受带分组摘要或感知哈希的成员。分组必须走 `init(groups:…)`，不能拆组送进列表。两者共享私有校验入口，绑定列表种类、全部候选属性、分组与选择。拒绝无效或重复 ID、空选择、未知 ID 或超过 500 项。选中项须有有效版本、可删除且来源明确，共享相簿不得进入计划。共享图库会影响所有参与者。手选建议保留项后仍有其他成员时，无须整组确认。分批需逐批确认，下一批重读候选。
 2. `summary` 只统计选中项目。收藏、共享图库、近 7 天分别计数，保护总数按项去重，保护提示不另弹窗。App 建立本批预览时从设备时钟注入固定的 `referenceDate`，按拍摄时间处于闭区间 [基准减 168 小时，基准] 判断近期，时间缺失或在未来不计入。复核沿用本批基准，新预览重新取时。
-3. 已知大小按字节相加，溢出时中止。未知大小单列数量，全未知时已知合计为 nil。未来确认页须写明件数、约计大小、未知项、去向、同步影响、分类数量及整组风险。20 项或 500 MB 的批量提醒由后续界面处理，不能代替整组确认。
+3. 已知大小按字节相加，溢出时中止。未知大小单列数量，全未知时已知合计为 nil。确认页写明件数、约计大小、未知项、去向、同步影响、分类数量及整组风险。20 项或本机预计释放达 500,000,000 字节时增加一页确认。逐组确认仍然生效。
 4. 用户确认摘要后才记录普通快照。每个手动全选的组都在 `summary.fullGroups` 中，只有逐组点击「仍然全部移入」才调用 `confirmEntireGroup`，凭证绑定当时整批快照及该组。重读后用 `validate(confirmedReview:fullGroupConfirmations:)` 比较。成员、属性、资源版本、授权范围标识、选择或时间基准改变都使旧确认失效，包括同数量换项、追加整组。仅顺序变化不影响结果。缺失、重复或过期的整组凭证一律拒绝。
-5. 核心仅核对不可变值。未来 App 负责可信的版本及授权范围标识、真实手动交互与一次性确认生命周期，取消、重新选择或中断即销毁全部凭证。
+5. 核心仅核对不可变值。App 负责版本及授权范围标识、真实手动交互与一次性确认生命周期，取消、重新选择或中断即销毁全部凭证。
 
-## 系统接入边界（规划）
+## 系统接入边界
 
 ### 相册与媒体
 
 - [PhotoKit](https://developer.apple.com/documentation/photos/phauthorizationstatus) 使用读写授权状态，只遍历可见资源。按 [媒体子类型](https://developer.apple.com/documentation/photos/phassetmediasubtype) 区分截图、录屏和实况照片。按可核实的字节数降序列出大视频，未知大小单列。有限授权时标注「仅统计已授权的照片」。
-- **资源大小（PH-04/05）**。仅在未来的系统适配层用单独函数处理。编译 SDK 提供声明且运行时可用时优先读取公开的 [PHAssetResource.dataSize](https://developer.apple.com/documentation/photos/phassetresource/datasize-5lxva)。公开 API 可用但读不到有效值时显示「大小未知」，不转用 KVC。只有系统尚不支持该 API（包括 iOS 16–18 和 iOS 26），且能预先确认安全访问时，才允许只读 `PHAssetResource.value(forKey: "fileSize")` 兜底。旧 SDK 未声明属性本身不能证明运行系统不支持。该键未公开，可能随系统变化或失效。Swift 的 [do/catch 不能捕获 Objective-C 异常](https://developer.apple.com/documentation/swift/handling-cocoa-errors-in-swift)，包括 `NSUndefinedKeyException`，不得盲调。
-- 无可用接口、安全性不明、返回 nil、类型错误或数值无效时标「大小未知」，不计零、不按像素或时长猜测。任一必要资源大小未知，整项不计入预计释放。读取大小绝不触发下载。本地、仅云端和位置不明的资源须分开说明，资源字节数不代表本机能回收的空间。本阶段没有 PhotoKit 或 KVC 接入。
-- 重复检测对完整资源计算一致的内容摘要，实况照片需覆盖静态图和配对视频。相似检测可对缩略图计算感知哈希，或用 [Vision 特征距离](https://developer.apple.com/documentation/vision/analyzing-image-similarity-with-feature-print) 复核。Vision 特征向量与核心的 64 位哈希分别处理。
+- **来源（PH-06/07）**。仅读取 [typeUserLibrary](https://developer.apple.com/documentation/photos/phassetsourcetype/typeuserlibrary) 且可删除、未隐藏的候选。[typeCloudShared](https://developer.apple.com/documentation/photos/phassetsourcetype/typecloudshared) 是共享相簿，连同无效、混合和同步来源一律排除。[PHAsset](https://developer.apple.com/documentation/photos/phasset) 没有公开可靠的逐项 iCloud 共享图库归属标志。当前将合法用户图库记作「归属未知」，纳入保护并提示可能影响所有参与者。对确定的共享图库，核心保留单独计数和成员风险提示。有限授权可通过[系统选择器](https://developer.apple.com/documentation/photos/phphotolibrary/presentlimitedlibrarypicker(from:completionhandler:))调整。
+- **资源大小（PH-04）**。唯一读取函数为 `App/PhotoBridge.m` 的 `CleanerResourceSize`。iOS 27 起 [Swift dataSize](https://developer.apple.com/documentation/photos/phassetresource/datasize-5lxva) 为 Int?，[Objective-C 声明](https://developer.apple.com/documentation/photos/phassetresource/datasize-6cf5k) 是可空 NSNumber。低版本 SDK 用相同公开签名及运行时检查，公开接口返回 nil 不降级。仅 iOS 16–18、26 等无该 API 的系统允许只读 KVC `fileSize`。实际 getter 存在、响应且签名符合才访问，另用 Objective-C 异常边界防止未定义键崩溃。该键未公开，随时可能失效。拒绝布尔、非整数、负数和超出 Int 的值。
+- **原件与位置（PH-04/05/09）**。按 [资源角色](https://developer.apple.com/documentation/photos/phassetresourcetype) 统计原始照片、附加照片、Live 配对视频或原始视频。编辑渲染和调整基底不重复算。角色不确定、重复、缺少原件或任一大小未知时整项未知。只读元数据取大小。另以禁联网的原始视频请求或单原件未编辑照片的编辑输入 URL 核实位置。多原件、编辑照片、一般错误和取消按未知处理。仅系统明确指示云端或 [需要联网](https://developer.apple.com/documentation/photos/phphotoserror-swift.struct/code/networkaccessrequired) 才标仅云。缩略图不能证明原件在本机。
+- **相似（PH-08）**。按拍摄时间降序和稳定 ID 划分最多 32 项一批。串行取最大 320 点目标缩略图，用 [Vision 特征](https://developer.apple.com/documentation/vision/analyzing-image-similarity-with-feature-print) 固定 revision 1 和 scaleFit，在批内按 ID 顺序加入每个成员距离均不超过 5 的第一组。阈值为初始保守经验值，需 M-06 真机校准。无全库距离矩阵，跨批可能漏分。取消保留已完成批次。跳过数包含无法取得特征或比较失败的项目。旧摘要和感知哈希路径保留给原有测试，不用于实际扫描。仅当 hasAdjustments 为真时，以 modificationDate 近似编辑时间。元数据变化也可能更新此时间，所有项目的修改时间均参与版本复核。
+
+### 后续媒体能力（V0.2）
 - Live Photo 静态化只新建静态资源，明确提示会丢失动态画面与声音。图像压缩使用 Image I/O，视频转码使用 [AVFoundation](https://developer.apple.com/documentation/avfoundation/avassetexportsession)。检查工作空间后写出新副本，待保存成功后按新 ID 回读，确认与原件不同、能解码或播放，核对尺寸、时长、声音、方向与预期大小。失败、取消、节省不足或无法核实都保留原件。
 - 核验副本后展示对比，删除原件需要另一次明确确认，并复核原件与新副本。分组删除也须逐组复核。仅此后可在 `PHPhotoLibrary.performChanges` 中调用 [PHAssetChangeRequest.deleteAssets](https://developer.apple.com/documentation/photos/phassetchangerequest)，尊重系统确认与回调。删除通常进入[最近删除](https://support.apple.com/zh-cn/104967)，iCloud 照片可能同步删除其他设备上的内容。不自动清空，不承诺即时释放或一定可恢复。
 
@@ -76,7 +83,7 @@
 
 ## 工程、签名和裁剪
 
-根目录 [project.yml](../project.yml) 是 [XcodeGen 工程定义](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md)。`xcodegen generate --spec project.yml` 生成 `iPhoneCleaner.xcodeproj` 和同名 scheme。主 App 链接本地 CleanerCore，由构建设置生成 Info.plist。Debug 和 Release 共用 `Config/App.xcconfig`，可选的 `Config/App.local.xcconfig` 在末尾覆盖示例 Bundle ID，重生成工程不丢失。后续首次接入敏感能力时在同一 PR 补用途文案和对应权限测试。
+根目录 [project.yml](../project.yml) 是 [XcodeGen 工程定义](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md)。`xcodegen generate --spec project.yml` 生成 `iPhoneCleaner.xcodeproj` 和同名 scheme。主 App 链接本地 CleanerCore，构建设置中的相册用途说明与 `Config/Info.plist` 的有限授权提示开关合入最终 Info.plist。Debug 和 Release 共用 `Config/App.xcconfig`，可选的 `Config/App.local.xcconfig` 在末尾覆盖示例 Bundle ID，重生成工程不丢失。Linux 核对主 target 和负例，手动验包检查最终用途说明非空。
 
 默认只构建主 App，零扩展，不额外消耗 App ID。若将来需要[陌生号码短信过滤](https://developer.apple.com/documentation/identitylookup/sms-and-mms-message-filtering)，另建可选 XcodeGen 规格，单独声明实现 `ILMessageFilterExtension` 的扩展 target、独立 Bundle ID、签名及嵌入依赖。只在选择该规格时构建并嵌入，默认规格不引用扩展。该机制针对未知发件人的 SMS/MMS，不能读取历史短信、清理收件箱或处理 iMessage。
 
