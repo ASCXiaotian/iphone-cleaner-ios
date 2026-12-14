@@ -46,29 +46,27 @@ struct FolderView: View {
                 }
                 if let notice = model.notice { Text(notice).foregroundStyle(.secondary) }
                 if !storage.busy && (storage.history == nil || storage.history?.folderLog != nil) {
-                    Text("请先到空间总览载入历史或核对上次文件操作。")
+                    Text("请先到空间总览载入历史或核对上次授权文件夹清理。")
                 }
             } footer: {
                 Text("仅扫描所选目录，跳过隐藏项、链接和特殊文件。只在本机比对同大小文件内容。云端占位和信息不全的项目仅展示。")
             }
 
-            if let report = model.report, let plan = model.lastPlan {
+            if let report = model.report {
                 Section("本次操作") {
                     Text(report.result.log.summary)
                     if let change = report.change { Text("本机可用空间变化约 " + SpaceFormat.change(change)) }
                     if report.saveFailed { Text("后测或操作记录未能保存，请到总览核对，勿重复删除。") }
                     DisclosureGroup("按复核顺序查看结果") {
-                        ForEach(plan.selected.indices, id: \.self) { index in
-                            let status = report.result.log.states[index]
-                            Text("\(index + 1) · \(status.title) · \(plan.selected[index].relativePath)")
-                        }
+                        FolderLogRows(log: report.result.log)
                     }
                 }
             }
 
             if let catalog = model.catalog {
                 Section {
-                    Text(URL(fileURLWithPath: catalog.scope.path, isDirectory: true).lastPathComponent).font(.headline)
+                    Text(verbatim: FolderPath.display(URL(fileURLWithPath: catalog.scope.path, isDirectory: true).lastPathComponent))
+                        .font(.headline)
                     if model.needsScan {
                         Text("以下为上次扫描快照，保留未完成的勾选供核对。再次扫描会清空勾选，请重新复核。")
                     } else {
@@ -105,7 +103,7 @@ struct FolderView: View {
                 }
             }
         }
-        .navigationTitle("授权文件夹清理")
+        .navigationTitle(MeasurementSource.authorizedFiles.title)
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear {
             if model.preview == nil { model.cancel() }
@@ -138,6 +136,26 @@ struct FolderView: View {
     }
 }
 
+struct FolderLogRows: View {
+    let log: FolderLog
+
+    var body: some View {
+        ForEach(log.states.indices, id: \.self) { index in
+            VStack(alignment: .leading, spacing: 4) {
+                Text("第 \(index + 1) 项 · \(log.states[index].title)").font(.headline)
+                if let paths = log.relativePaths {
+                    Text(verbatim: FolderPath.display(paths[index]))
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .privacySensitive()
+                } else {
+                    Text("旧版日志未保存路径，无法还原文件名。").foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
 private extension FolderLog.State {
     var title: String {
         switch self {
@@ -153,7 +171,7 @@ private struct FileLabel: View {
     let file: FolderFile
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(verbatim: file.relativePath)
+            Text(verbatim: FolderPath.display(file.relativePath))
             Text(file.bytes.map(SpaceFormat.size) ?? "大小未知").monospacedDigit()
             if let date = file.modified { Text("最近修改 " + date.formatted()) }
             if file.location == .placeholder {
@@ -239,7 +257,7 @@ private struct FolderReview: View {
 
     private var totals: some View {
         Section {
-            Text("文件夹 · " + URL(fileURLWithPath: plan.catalog.scope.path, isDirectory: true).lastPathComponent)
+            Text("文件夹 · " + FolderPath.display(URL(fileURLWithPath: plan.catalog.scope.path, isDirectory: true).lastPathComponent))
             Text("将删除 \(plan.selected.count) 项，预计最多释放约 " + SpaceFormat.size(plan.bytes)).font(.headline)
             Text("大小未知 0 项 · 近 7 天修改 \(plan.recent) 项。相册收藏和共享图库分类不适用于文件。")
             Text("程序删除可能永久丢失。文件不一定进入「最近删除」，请先自行备份。")

@@ -32,7 +32,8 @@ actor FolderWorker {
 
     func execute(_ page: FolderConfirmation, ids: [String], groups: Set<String>,
                  batchConfirmed: Bool, history: SpaceHistory) throws -> FolderReport {
-        guard revision == page.plan.catalog.scope.revision, !needsPicker else { throw FolderFailure.changed }
+        guard !needsPicker else { throw FolderFailure.permission }
+        guard revision == page.plan.catalog.scope.revision else { throw FolderFailure.changed }
         revision = nil
         let job = FolderJob(reader: FolderReader(access: access), meter: DataVolume(), storage: HistoryFile())
         do {
@@ -40,6 +41,9 @@ actor FolderWorker {
                                          batchConfirmed: batchConfirmed, history: history)
             if let failure = report.result.failure, failure != .cancelled { invalidate() }
             return report
+        } catch FolderFailure.contentsChanged {
+            // 旧确认已作废，保留有效书签供用户主动重扫。
+            throw FolderFailure.contentsChanged
         } catch {
             if !(error is CancellationError) { invalidate() }
             throw error

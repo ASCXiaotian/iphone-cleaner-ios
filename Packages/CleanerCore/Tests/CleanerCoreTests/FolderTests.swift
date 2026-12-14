@@ -125,6 +125,25 @@ final class FolderTests: XCTestCase {
         }
     }
 
+    func test_P0_GEN_01_distinguishesChangedContentsFromChangedAuthorizationOrSelection() throws {
+        let a = try file("a"), b = try file("b")
+        let original = try catalog([a,b])
+        let review = try plan(original, ids: ["a"])
+        for fresh in try [catalog([b]), catalog([a]), catalog([a, file("b", 2)]), catalog([file("a", 2), b])] {
+            XCTAssertThrowsError(try review.check(against: fresh, ids: ["a"], approvedGroups: [], batchConfirmed: false)) {
+                XCTAssertEqual($0 as? FolderFailure, .contentsChanged)
+            }
+        }
+        let other = try FolderScope(path: scope.path, resolved: scope.path, identity: "base",
+                                    noLinks: true, revision: UUID())
+        let newScope = try FolderCatalog(scope: other, files: [], digests: [])
+        for fresh in [newScope, original] {
+            XCTAssertThrowsError(try review.check(against: fresh, ids: ["b"], approvedGroups: [], batchConfirmed: false)) {
+                XCTAssertEqual($0 as? FolderFailure, .changed)
+            }
+        }
+    }
+
     func test_P0_FS_04_P0_GEN_02_P0_GEN_06_secondaryConfirmationAndLimits() throws {
         let list = try catalog([file("a", 499_999_999, age: 604_800), file("b", age: 604_801)])
         XCTAssertFalse(try plan(list, ids: ["a"]).needsBatchConfirmation)
@@ -164,6 +183,7 @@ final class FolderTests: XCTestCase {
         XCTAssertEqual(attempts, 3)
         XCTAssertEqual(result.failure, .permission)
         let log = result.log
+        XCTAssertEqual(log.relativePaths, ["0","1","2","3"])
         XCTAssertEqual(log.completed, 2)
         XCTAssertEqual(log.failed, 1)
         XCTAssertEqual(log.remaining, 1)
@@ -172,6 +192,8 @@ final class FolderTests: XCTestCase {
         XCTAssertThrowsError(try history.closeFolderLog(XCTUnwrap(interrupted?.folderLog), after: nil))
         try history.closeFolderLog(log, after: after)
         XCTAssertEqual(history.records.first?.files?.completed, 2)
+        XCTAssertNil(history.records.first?.files?.relativePaths)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(history), as: UTF8.self).contains("relativePaths"))
         XCTAssertEqual(history.records.first?.change, -1)
         XCTAssertEqual(history.pending, pending)
         XCTAssertEqual(try decoded(history), history)
@@ -181,6 +203,95 @@ final class FolderTests: XCTestCase {
 
     private func decoded(_ history: SpaceHistory) throws -> SpaceHistory {
         try JSONDecoder().decode(SpaceHistory.self, from: JSONEncoder().encode(history))
+    }
+
+    func test_P0_GEN_05_realRelativePathsAndStatesSurviveRestartWithoutAPlan() throws {
+        let special = "a\nb\u{2028}\u{202E}\\u{A}.txt"
+        let paths = ["资料/同名.txt", "备份/同名.txt", special]
+        let items = try [
+            file("a", 2, path: "/A/foo/" + paths[1], parents: ["base","backup"]),
+            file("b", 1, path: "/A/foo/" + paths[2]),
+            file("c", 3, path: "/A/foo/" + paths[0], parents: ["base","docs"])
+        ]
+        let list = try catalog(items)
+        let job = try FolderBatch(plan: plan(list), fresh: list, ids: ["a","b","c"],
+                                  approvedGroups: [], batchConfirmed: false)
+        var history = SpaceHistory()
+        try history.begin(.safari, before: before)
+        let pending = history.pending
+        var calls = 0
+        let result = job.run(id: UUID(), before: before, cancelled: { false }) { log in
+            try history.recordProgress(log)
+            history = try decoded(history)
+            XCTAssertEqual(history.folderLog?.relativePaths, paths)
+            if history.folderLog?.remaining == 3 { XCTAssertEqual(calls, 0) }
+        } remove: { file in
+            XCTAssertEqual(history.folderLog?.states[calls], .unknown)
+            XCTAssertEqual(file.relativePath, paths[calls])
+            calls += 1
+            return calls == 1 ? .deleted : .unknown
+        }
+        let recovered = try XCTUnwrap(history.folderLog)
+        XCTAssertEqual(recovered, result.log)
+        XCTAssertEqual(recovered.states, [.deleted, .unknown, .waiting])
+        XCTAssertEqual(recovered.relativePaths, paths)
+        XCTAssertEqual(FolderPath.display(special), "a\\u{A}b\\u{2028}\\u{202E}\\\\u{A}.txt")
+        XCTAssertEqual(FolderPath.display("正常/名称.txt"), "正常/名称.txt")
+        XCTAssertNotEqual(FolderPath.display("\n"), FolderPath.display("\\u{A}"))
+        let encoded = try JSONEncoder().encode(history)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("foo"))
+        try history.closeFolderLog(recovered, after: nil)
+        let closed = try decoded(history)
+        XCTAssertNil(closed.folderLog)
+        XCTAssertEqual(closed.pending, pending)
+        XCTAssertTrue(closed.records.isEmpty)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(closed), as: UTF8.self).contains("同名"))
+    }
+
+    func test_P0_GEN_05_all500RowsRemainInReviewOrderOnRestart() throws {
+        var history = SpaceHistory()
+        let result = try batch(500).run(id: UUID(), before: before, cancelled: { true },
+                                       persist: { try history.recordProgress($0) },
+                                       remove: { _ in XCTFail(); return .deleted })
+        XCTAssertEqual(result.failure, .cancelled)
+        let loaded = try XCTUnwrap(decoded(history).folderLog)
+        XCTAssertEqual(loaded.relativePaths, (0..<500).map(String.init).sorted())
+        XCTAssertEqual(loaded.states, Array(repeating: .waiting, count: 500))
+    }
+
+    func test_P0_GEN_05_legacyOrdinalsRemainBlockingAndMalformedPathsAreRejected() throws {
+        var history = SpaceHistory()
+        let result = try batch(2).run(id: UUID(), before: before, cancelled: { false },
+                                      persist: { try history.recordProgress($0) }, remove: { _ in .unknown })
+        let encoded = try JSONEncoder().encode(history)
+        var archive = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var log = try XCTUnwrap(archive["folderLog"] as? [String: Any])
+        func read(_ paths: [String]?) throws -> SpaceHistory {
+            log["relativePaths"] = paths
+            archive["folderLog"] = log
+            return try JSONDecoder().decode(SpaceHistory.self, from: JSONSerialization.data(withJSONObject: archive))
+        }
+        for invalid in [["a"], ["same","same"], ["/absolute","b"], ["","b"], ["a/../b","c"],
+                        ["a//b","c"], ["a/./b","c"], ["a\0b","c"], ["a/","c"], ["/\u{301}x","c"]] {
+            XCTAssertThrowsError(try read(invalid))
+        }
+        let changed = try XCTUnwrap(read(["1","0"]).folderLog)
+        XCTAssertThrowsError(try history.recordProgress(changed))
+        var legacy = try decoded(read(nil))
+        let recovered = try XCTUnwrap(legacy.folderLog)
+        XCTAssertNil(recovered.relativePaths)
+        XCTAssertEqual(recovered.states, [.unknown,.waiting])
+        XCTAssertThrowsError(try legacy.recordProgress(recovered))
+        XCTAssertThrowsError(try legacy.closeFolderLog(recovered, after: after))
+        XCTAssertThrowsError(try legacy.closeFolderLog(result.log, after: nil))
+        let next = try batch(2).run(id: UUID(), before: before, cancelled: { false },
+                                    persist: { try legacy.recordProgress($0) },
+                                    remove: { _ in XCTFail(); return .deleted })
+        XCTAssertEqual(next.failure, .journal)
+        XCTAssertEqual(legacy.folderLog, recovered)
+        try legacy.closeFolderLog(recovered, after: nil)
+        XCTAssertNil(legacy.folderLog)
+        XCTAssertTrue(legacy.records.isEmpty)
     }
 
     func test_P0_FS_03_P0_FS_06_stopOnCoordinationOrAccessFailureAndCancellation() throws {

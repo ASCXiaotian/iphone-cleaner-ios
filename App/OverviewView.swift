@@ -4,6 +4,8 @@ import SwiftUI
 struct OverviewView: View {
     @EnvironmentObject private var storage: StorageModel
     @EnvironmentObject private var photos: PhotoModel
+    @EnvironmentObject private var folders: FolderModel
+    @State private var folderNotice: String?
 
     var body: some View {
         List {
@@ -42,11 +44,24 @@ struct OverviewView: View {
 
             PhotoSummarySection()
             if let log = storage.history?.folderLog, !storage.busy {
-                Section("上次文件操作 · \(log.states.count) 项") {
+                Section("上次\(log.start.source.title) · \(log.states.count) 项") {
                     Text(log.start.before.capturedAt.formatted())
                     Text(log.summary)
-                    Text("操作中断或记录未结算。序号对应确认页的顺序，请到「文件」核对。不会自动续删。")
-                    Button("已核对，关闭提示") { storage.acknowledge(log) }
+                    Text("操作中断或记录未结算。请在「文件」中手动核对，状态未知的文件可能已被删除。不会自动续删。")
+                    if log.relativePaths != nil {
+                        Text("以下路径相对于当时选择的文件夹。控制字符以转义形式显示。").font(.footnote)
+                    }
+                    FolderLogRows(log: log)
+                    Button("已核对，清除中断日志") {
+                        Task {
+                            if await storage.acknowledge(log) {
+                                folders.closeReport(for: log.start.id)
+                                folderNotice = "已清除本批中断日志。本次不生成空间记录。"
+                            } else {
+                                folderNotice = "未能清除中断日志。请检查本机空间和存档，核对后重试。"
+                            }
+                        }
+                    }
                 }
             }
             if let log = storage.history?.photoLog, log.requiresAttention {
@@ -87,6 +102,11 @@ struct OverviewView: View {
             }
         }
         .navigationTitle("空间总览")
+        .alert(MeasurementSource.authorizedFiles.title, isPresented: Binding(
+            get: { folderNotice != nil }, set: { if !$0 { folderNotice = nil } }
+        ), presenting: folderNotice) { _ in
+            Button("知道了") { folderNotice = nil }
+        } message: { Text($0) }
         .onAppear { storage.refresh() }
     }
 }

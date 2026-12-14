@@ -1,10 +1,12 @@
 import Foundation
 
-/// 次序与用户确认页一致。仅存匿名序号和批号，未收到回执的当项不能推断成功或失败。
+/// 按确认顺序预写全批。相对路径只用于人工核对，不提供访问凭据或续跑依据。
 public struct FolderLog: Codable, Equatable, Sendable {
     public enum State: String, Codable, Sendable { case waiting, unknown, failed, deleted }
     public let start: PendingMeasurement
     public private(set) var states: [State]
+    /// 旧版中断日志和已结算的空间记录没有路径。
+    public private(set) var relativePaths: [String]?
     public var completed: Int { states.prefix { $0 == .deleted }.count }
     public var remaining: Int { states.filter { $0 == .waiting }.count }
     public var failed: Int { states.contains(.failed) ? 1 : 0 }
@@ -15,11 +17,26 @@ public struct FolderLog: Codable, Equatable, Sendable {
         guard start.source == .authorizedFiles, (1...DeletionReview.batchLimit).contains(states.count),
               tail.first != .deleted, tail.dropFirst().allSatisfy({ $0 == .waiting })
         else { throw SpaceHistory.Failure.invalidArchive }
+        if let relativePaths {
+            guard relativePaths.count == states.count, Set(relativePaths).count == states.count,
+                  relativePaths.allSatisfy({ path in
+                      !path.utf8.contains(0) && !path.isEmpty &&
+                      path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+                          .allSatisfy { !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8) }
+                  }) else { throw SpaceHistory.Failure.invalidArchive }
+        }
     }
 
-    fileprivate init(id: UUID, before: SpaceSnapshot, count: Int) {
+    var withoutPaths: FolderLog {
+        var copy = self
+        copy.relativePaths = nil
+        return copy
+    }
+
+    fileprivate init(id: UUID, before: SpaceSnapshot, targets: [FolderFile]) {
         start = PendingMeasurement(id: id, source: .authorizedFiles, before: before)
-        states = Array(repeating: .waiting, count: count)
+        states = Array(repeating: .waiting, count: targets.count)
+        relativePaths = targets.map(\.relativePath)
     }
 
     fileprivate mutating func mark(_ index: Int, _ state: State) {
@@ -47,7 +64,7 @@ public struct FolderBatch: Sendable {
     public func run(id: UUID, before: SpaceSnapshot, cancelled: () -> Bool,
                     persist: (FolderLog) throws -> Void,
                     remove: (FolderFile) throws -> Receipt) -> FolderResult {
-        var log = FolderLog(id: id, before: before, count: targets.count)
+        var log = FolderLog(id: id, before: before, targets: targets)
         var failure: FolderFailure?
         do {
             try persist(log)

@@ -4,10 +4,7 @@ import SwiftUI
 
 extension FolderLog {
     var summary: String {
-        var text = "已删除 \(completed) 项，失败 \(failed) 项，状态未知 \(unknown) 项，未尝试 \(remaining) 项。"
-        if completed > 0 { text += "已删除第 1 至 \(completed) 项。" }
-        if failed + unknown > 0 { text += "请核对第 \(completed + 1) 项。" }
-        return text
+        "已删除 \(completed) 项，失败 \(failed) 项，状态未知 \(unknown) 项，未尝试 \(remaining) 项。"
     }
 }
 
@@ -19,7 +16,6 @@ final class FolderModel: ObservableObject {
     @Published private(set) var needsScan = false
     @Published private(set) var notice: String?
     @Published private(set) var report: FolderReport?
-    @Published private(set) var lastPlan: FolderPlan?
     @Published var preview: FolderConfirmation?
     @Published var pickerID: UUID?
 
@@ -33,6 +29,12 @@ final class FolderModel: ObservableObject {
 
     func cancel() { operation?.cancel() }
 
+    func closeReport(for id: UUID) {
+        guard report?.result.log.start.id == id else { return }
+        report = nil
+        notice = nil
+    }
+
     func leaveForeground() {
         if !busy { preview = nil }
         cancel()
@@ -43,7 +45,6 @@ final class FolderModel: ObservableObject {
         busy = true
         notice = nil
         report = nil
-        lastPlan = nil
         catalog = nil
         selection = FolderPlan.initialSelection
         needsScan = false
@@ -98,7 +99,6 @@ final class FolderModel: ObservableObject {
                 let outcome = try await worker.execute(page, ids: ids, groups: groups,
                                                        batchConfirmed: batchConfirmed, history: history)
                 report = outcome
-                lastPlan = page.plan
                 selection.subtract(page.plan.selected.prefix(outcome.result.log.completed).map(\.id))
                 if let failure = outcome.result.failure {
                     switch failure {
@@ -109,10 +109,7 @@ final class FolderModel: ObservableObject {
                     default: notice = "文件发生变化、访问受限或删除失败，已停止。请重新选择文件夹。"
                     }
                 }
-            } catch {
-                notice = error is CancellationError ? "已取消，未执行删除。"
-                    : "整批预检未通过，未执行删除。请核对授权、文件与可用空间，重新选择文件夹。"
-            }
+            } catch { notice = FolderJob.preflightNotice(error) }
         }
     }
 }

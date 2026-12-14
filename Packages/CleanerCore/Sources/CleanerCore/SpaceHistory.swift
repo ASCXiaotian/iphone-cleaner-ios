@@ -65,7 +65,8 @@ public struct SpaceRecord: Equatable, Identifiable, Codable, Sendable {
             try files.validate()
             guard files.start == start, files.completed > 0 else { throw SpaceHistory.Failure.invalidArchive }
         }
-        self.files = files
+        // 结算和反序列化都只保留匿名状态，文件名不得进入长期历史。
+        self.files = files?.withoutPaths
         guard start.source.isPhoto == (photo != nil), photo?.validBatch(for: start.source) != false
         else { throw SpaceHistory.Failure.invalidArchive }
         self.photo = photo
@@ -123,13 +124,15 @@ public struct SpaceHistory: Equatable, Codable, Sendable {
     public mutating func recordProgress(_ log: FolderLog) throws {
         try log.validate()
         let start = log.start
-        guard start.id != pending?.id, start.id != photoLog?.start.id,
+        // 缺少路径的旧日志只能人工核对关闭。
+        guard log.relativePaths != nil, start.id != pending?.id, start.id != photoLog?.start.id,
               !records.contains(where: { $0.id == start.id }),
               start.before.capturedAt >= (records.first?.after.capturedAt ?? .distantPast),
               start.before.capturedAt >= (pending?.before.capturedAt ?? .distantPast)
         else { throw Failure.invalidArchive }
         if let current = folderLog {
-            guard current.start == start, current.states.count == log.states.count,
+            guard current.start == start, current.relativePaths == log.relativePaths,
+                  current.states.count == log.states.count,
                   current.completed <= log.completed else { throw Failure.staleMeasurement }
         } else {
             guard log.remaining == log.states.count else { throw Failure.staleMeasurement }
@@ -137,10 +140,11 @@ public struct SpaceHistory: Equatable, Codable, Sendable {
         folderLog = log
     }
 
-    /// 无可比后测时保留逐项回执供核对，实际完成数为零时绝不生成空间记录。
+    /// 正常结算时只保存匿名结果。人工核对传 nil，清除本批日志且不补记空间变化。
     public mutating func closeFolderLog(_ log: FolderLog, after: SpaceSnapshot?) throws {
         guard folderLog == log else { throw Failure.staleMeasurement }
         if let after {
+            guard log.relativePaths != nil else { throw Failure.staleMeasurement }
             let record = try SpaceRecord(start: log.start, after: after, files: log)
             guard log.start.before.capturedAt >= (records.first?.after.capturedAt ?? .distantPast)
             else { throw Failure.invalidTime }

@@ -55,6 +55,18 @@ private struct Meter: SpaceSampling {
     func read() throws -> SpaceSnapshot { SpaceSnapshot(totalBytes: 100, availableBytes: 10)! }
 }
 
+/// 第二次删除已经发生，模拟写回执前进程中断。核对时也可注入写入失败。
+private struct InterruptedStorage: HistoryStorage {
+    let file: HistoryFile
+    func load() throws -> SpaceHistory? { try file.load() }
+    func save(_ history: SpaceHistory, replacing previous: SpaceHistory) throws {
+        if history.folderLog?.completed == 2 || history.folderLog == nil { throw FolderFailure.journal }
+        try file.save(history, replacing: previous)
+    }
+    func backup(_ original: DamagedHistory) throws { fatalError("不应重置历史") }
+    func initializeAfterBackup() throws { fatalError("不应重置历史") }
+}
+
 private func mustFail(_ work: () throws -> Void) {
     do { try work(); fatalError("本应安全拒绝") } catch {}
 }
@@ -111,6 +123,8 @@ private enum VerifyFolders {
         try preflightTests(temp)
         try coordinationTests(temp)
         try progressTests(temp)
+        try test_P0_GEN_01_changedCatalogStopsBeforeAnyWrite(temp)
+        try await test_P0_GEN_05_restartAndAcknowledge(temp)
         try await Task {
             let fixture = try Fixture(temp)
             try fixture.make("a", 300_000)
@@ -169,6 +183,82 @@ private enum VerifyFolders {
         precondition(history == nil)
     }
 
+    static func test_P0_GEN_01_changedCatalogStopsBeforeAnyWrite(_ temp: URL) throws {
+        for edited in ["chosen", "other"] {
+            let f = try Fixture(temp)
+            let chosen = try f.make("chosen", 6)
+            try f.make("other", 4)
+            let list = try f.scan()
+            let ids = [list.files[0].id]
+            let plan = try FolderPlan(catalog: list, ids: ids, reference: Date())
+            try f.make(edited, 3)
+            let job = FolderJob(reader: f.reader, meter: Meter(), storage: f.store)
+            do {
+                _ = try job.execute(FolderConfirmation(plan: plan), ids: ids, groups: [],
+                                    batchConfirmed: false, history: SpaceHistory())
+                fatalError("文件变化后旧确认仍生效")
+            } catch FolderFailure.contentsChanged {}
+            let persisted = try f.store.load()
+            precondition(persisted == nil && f.access.writes == 0 && manager.fileExists(atPath: chosen.path))
+        }
+        let changed = FolderJob.preflightNotice(FolderFailure.contentsChanged)
+        precondition(changed.contains("所选文件夹内容已变化，原确认已失效，请重新扫描并确认"))
+        for error: Error in [FolderFailure.permission, FolderFailure.coordination, FolderFailure.journal,
+                             CocoaError(.fileReadNoPermission), CancellationError()] {
+            precondition(!FolderJob.preflightNotice(error).contains("内容已变化"))
+        }
+        print("GEN-01 通过：选中或未选内容变化均零写入，权限错误和确认失效提示分离。")
+    }
+
+    static func test_P0_GEN_05_restartAndAcknowledge(_ temp: URL) async throws {
+        let f = try Fixture(temp)
+        let paths = ["one/same.txt", "two/same.txt", "three/line\nbreak.txt"]
+        for (index, path) in paths.enumerated() { try f.make(path, 3 - index) }
+        let list = try f.scan()
+        let ids = list.files.reversed().map(\.id)
+        let page = FolderConfirmation(plan: try FolderPlan(catalog: list, ids: ids, reference: Date()))
+        f.access.before = { url, intent in
+            if intent == .delete {
+                let saved = try f.store.load()?.folderLog
+                precondition(saved?.relativePaths == paths)
+                precondition(saved?.states[f.access.writes - 1] == .unknown)
+            }
+            return url
+        }
+        let failing = InterruptedStorage(file: f.store)
+        defer { f.access.before = nil }
+        let job = FolderJob(reader: f.reader, meter: Meter(), storage: failing)
+        let report = try job.execute(page, ids: ids, groups: [], batchConfirmed: false, history: SpaceHistory())
+        precondition(report.saveFailed && report.result.failure == .journal && f.access.writes == 2)
+        precondition(!manager.fileExists(atPath: f.root.appendingPathComponent(paths[1]).path))
+
+        // 只从磁盘重建，不拿旧计划或书签还原项目。未知项即使实际已删仍应显示未知。
+        f.access.denied = true
+        let starts = f.access.started
+        let file = HistoryFile(supportDirectory: f.store.supportDirectory)
+        let restart = MeasurementService(meter: Meter(), storage: file)
+        let history = try await restart.load()
+        guard let log = history.folderLog else { fatalError("丢失中断日志") }
+        precondition(log.relativePaths == paths && log.states == [.deleted, .unknown, .waiting])
+        precondition(log.completed == 1 && history.records.isEmpty)
+        do {
+            _ = try job.execute(page, ids: ids, groups: [], batchConfirmed: false, history: history)
+            fatalError("中断日志未核对时放行了新操作")
+        } catch FolderFailure.journal {}
+        let unavailable = MeasurementService(meter: Meter(), storage: failing)
+        do {
+            _ = try await unavailable.acknowledge(log, in: history)
+            fatalError("清除失败不应报告成功")
+        } catch FolderFailure.journal {}
+        let retained = try file.load()
+        precondition(retained == history)
+        let cleared = try await restart.acknowledge(log, in: history)
+        let reloaded = try file.load()
+        precondition(reloaded == cleared && cleared.folderLog == nil && cleared.records.isEmpty)
+        precondition(f.access.started == starts && f.access.writes == 2)
+        print("GEN-05 通过：同名相对路径、逐项预写、重启恢复、核对失败保留、成功清除且不补记。")
+    }
+
     static func coordinationTests(_ temp: URL) throws {
         for attack in 0...6 {
             let f = try Fixture(temp)
@@ -223,7 +313,8 @@ private enum VerifyFolders {
         let report = try f.execute(list)
         let history = try f.store.load()
         precondition(report.result.log.states == [.deleted, .deleted, .failed, .waiting])
-        precondition(report.change == 0 && history?.records.first?.files == report.result.log)
+        precondition(report.change == 0 && history?.records.first?.files?.states == report.result.log.states)
+        precondition(history?.folderLog == nil && history?.records.first?.files?.relativePaths == nil)
         precondition(f.access.writes == 3 && f.access.started == f.access.stopped)
         precondition(list.files.map { manager.fileExists(atPath: $0.path) } == [false, false, true, true])
         let second = try Fixture(temp)

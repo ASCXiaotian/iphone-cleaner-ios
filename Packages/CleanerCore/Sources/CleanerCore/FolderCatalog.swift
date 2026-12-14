@@ -1,12 +1,27 @@
 import Foundation
 
 public enum FolderFailure: Error {
-    case permission, unsafePath, invalidSelection, changed, unconfirmed, sizeOverflow
+    case permission, unsafePath, invalidSelection, changed, contentsChanged, unconfirmed, sizeOverflow
     case coordination, read, deletion, journal, cancelled
 }
 
 /// 按原始 UTF-8 组件比较。不能让 URL 的标准化或 Swift 的 Unicode 等价比较合并不同名称。
 public enum FolderPath {
+    /// 保留原值用于比对和落盘。显示时消除换行、双向控制符和字面转义之间的歧义。
+    public static func display(_ path: String) -> String {
+        var result = ""
+        for scalar in path.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator:
+                result += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
+            default:
+                if scalar == "\\" { result += "\\" }
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+
     public static func components(_ path: String) throws -> [String] {
         guard path.hasPrefix("/"), !path.utf8.contains(0) else { throw FolderFailure.unsafePath }
         var parts = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
@@ -182,6 +197,9 @@ public struct FolderPlan: Equatable, Sendable {
 
     public func check(against fresh: FolderCatalog, ids: [String], approvedGroups: Set<String>,
                       batchConfirmed: Bool) throws {
+        // 先区分授权变化与目录内容变化。被选文件消失时重建计划也会失败。
+        guard fresh.scope == catalog.scope else { throw FolderFailure.changed }
+        guard fresh == catalog else { throw FolderFailure.contentsChanged }
         guard try self == FolderPlan(catalog: fresh, ids: ids, reference: reference)
         else { throw FolderFailure.changed }
         guard approvedGroups == Set(fullGroups.map { $0[0].id }), !needsBatchConfirmation || batchConfirmed

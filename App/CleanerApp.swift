@@ -1,3 +1,4 @@
+import CleanerCore
 import SwiftUI
 
 @main
@@ -31,7 +32,7 @@ struct CleanerApp: App {
                         NavigationLink {
                             FolderView()
                         } label: {
-                            Label("授权文件夹清理", systemImage: "folder")
+                            Label(MeasurementSource.authorizedFiles.title, systemImage: "folder")
                         }
                     }
                     .navigationTitle("更多工具")

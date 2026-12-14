@@ -121,14 +121,15 @@ final class StorageModel: ObservableObject {
         endOperation()
     }
 
-    func acknowledge(_ log: FolderLog) {
-        guard !busy, let previous = history else { return }
+    func acknowledge(_ log: FolderLog) async -> Bool {
+        guard !busy, let previous = history, previous.folderLog == log else { return false }
         busy = true
-        notice = nil
-        Task {
-            defer { endOperation() }
-            do { history = try await service.acknowledge(log, in: previous) }
-            catch { notice = "文件操作日志未更新，请核对后重新载入。" }
+        defer { endOperation() }
+        do {
+            history = try await service.acknowledge(log, in: previous)
+            return true
+        } catch {
+            return false
         }
     }
 
